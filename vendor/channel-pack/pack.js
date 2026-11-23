@@ -30131,7 +30131,13 @@ var AccountPool = class {
    * **必须连同黑名单一起写回**：两种后端都是整体写入，
    * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
    */
-  async writeAccounts(accounts) {
+  async writeAccounts(accounts, options = {}) {
+    // [heybash-account-snapshot] An empty refresh must not replace saved accounts.
+    // Use the loaded snapshot even if the first operation after startup is a write.
+    if (accounts.length === 0 && options.allowEmpty !== true && this.readAccounts().length > 0) {
+      this.ctx.logger?.warn?.("[channel-pack] 忽略空账号快照，保留已有账号");
+      return;
+    }
     this.cache = accounts;
     this.loaded = true;
     if (this.store.kind === "memory") {
@@ -30596,7 +30602,7 @@ var AccountPool = class {
       await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
     } catch {
     }
-    await this.writeAccounts(this.readAccounts().filter((a) => a.id !== id));
+    await this.writeAccounts(this.readAccounts().filter((a) => a.id !== id), { allowEmpty: true });
   }
   /**
    * 重排某 provider 下账号的顺序（Channel Pack 拖拽排序）。

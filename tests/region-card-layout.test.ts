@@ -38,15 +38,10 @@ describe('one page, fed by data', () => {
     expect(pool).not.toContain('<ChannelDetailPage')
   })
 
-  it('leaves no card markup in the callers', () => {
-    /**
-     * The old renderers are gone, and their class names with them: a leftover
-     * `dsm-xdpool-region-pane` would be a second body of markup nobody deletes, and the next
-     * reader would style it believing it is live.
-     */
-    for (const gone of ['dsm-xdpool-region-seg', 'dsm-xdpool-region-pane', 'dsm-xdpool-region-head']) {
-      expect(pool, `${gone} should no longer exist in PoolCard`).not.toContain(gone)
-    }
+  it('renders WorkBuddy management through the selected channel slot', () => {
+    expect(pool).toContain('regions={regionViews}')
+    expect(channels).toContain('regions?.[chosenEntry.channel.id]')
+    expect(channels).toContain('{managed.render()}')
   })
 
   it('collapses no section', () => {

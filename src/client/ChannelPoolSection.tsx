@@ -1161,7 +1161,14 @@ async function fetchOwnSession(channel: string): Promise<
  * `active` 为空时（首次进入、或选中的渠道被移除）退回第一家，这样右栏
  * 永远不会是空的。
  */
-export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, banner }: {
+export interface ManagedPoolRegion {
+  readonly accountCount: number
+  readonly enabledCount: number
+  readonly credits?: number
+  readonly render: () => ReactNode
+}
+
+export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, banner, regions }: {
   readonly t?: Translate | undefined
   /** 中栏选中的渠道 id；空则显示第一家。 */
   readonly active?: string | undefined
@@ -1173,6 +1180,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   readonly onAutoClaim?: ((on: boolean) => void) | undefined
   /** 外层的提示条，放进详情列 mbody 顶部（不能落在 .app 网格里）。 */
   readonly banner?: ReactNode | undefined
+  readonly regions?: Readonly<Record<string, ManagedPoolRegion>> | undefined
 }): ReactElement {
   /*
     选中哪一家。外部传了就用外部的（中栏在别的组件里时），
@@ -2396,20 +2404,27 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   const chosenEntry = entries.find(entry => entry.channel.id === chosen) ?? entries[0]
 
   /* 中栏三格：账号总数 / 已连（启用中的账号）/ 积分（只加「积分」单位的渠道，美元、token、百分比不混进来） */
-  const totalAccounts = entries.reduce((sum, entry) => sum + entry.accounts.length, 0)
+  const accountsOf = (entry: ChannelEntry): number => regions?.[entry.channel.id]?.accountCount ?? entry.accounts.length
+  const totalAccounts = entries.reduce((sum, entry) => sum + accountsOf(entry), 0)
   const liveAccounts = entries.reduce(
-    (sum, entry) => sum + entry.accounts.filter(account => account.enabled !== false).length, 0)
+    (sum, entry) => sum + (regions?.[entry.channel.id]?.enabledCount ?? entry.accounts.filter(account => account.enabled !== false).length), 0)
   const totalCredits = entries.reduce((sum, entry) => {
+    const managed = regions?.[entry.channel.id]
+    if (managed !== undefined) return sum + (managed.credits ?? 0)
     const credits = entry.channel.credits
     if (credits === undefined || credits.unit !== undefined || credits.quota === true) return sum
     const value = balancesTotal(entry.balances)
     return value === undefined ? sum : sum + value
   }, 0)
-  const anyCredits = entries.some(entry => entry.channel.credits !== undefined
-    && entry.channel.credits.unit === undefined && entry.channel.credits.quota !== true
-    && balancesTotal(entry.balances) !== undefined)
-  const bound = entries.filter(entry => entry.accounts.length > 0)
-  const unbound = entries.filter(entry => entry.accounts.length === 0)
+  const anyCredits = entries.some(entry => {
+    const managed = regions?.[entry.channel.id]
+    if (managed !== undefined) return managed.credits !== undefined
+    const credits = entry.channel.credits
+    return credits !== undefined && credits.unit === undefined && credits.quota !== true
+      && balancesTotal(entry.balances) !== undefined
+  })
+  const bound = entries.filter(entry => accountsOf(entry) > 0)
+  const unbound = entries.filter(entry => accountsOf(entry) === 0)
 
   /** 中栏一行。未登录的那组去色，点了直接去登录通道（设计稿 href="login.html"）。 */
   const channelRow = (entry: ChannelEntry, isBound: boolean): ReactElement => {
@@ -2424,7 +2439,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         data-bound={isBound ? undefined : 'false'}
         aria-current={isOn ? 'true' : undefined}
         onClick={() => {
-          if (!isBound && onAddAccount !== undefined) { onAddAccount(); return }
+          if (!isBound && regions?.[entry.channel.id] === undefined && onAddAccount !== undefined) { onAddAccount(); return }
           setOwnActive(entry.channel.id)
         }}
       >
@@ -2435,7 +2450,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               backgroundImage: icon.startsWith('css:') ? `var(${icon.slice(4)})` : `url("${icon}")`,
             }} />}
         <span className="ch-name">{entry.channel.name}</span>
-        {isBound ? <span className="ch-n num">{String(entry.accounts.length)}</span> : null}
+        {isBound ? <span className="ch-n num">{String(accountsOf(entry))}</span> : null}
       </button>
     )
   }
@@ -2503,6 +2518,14 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       </>
     )
   }
+
+  const managed = regions?.[chosenEntry.channel.id]
+  if (managed !== undefined) return <>
+    {list}
+    <main className="main dsm-xdpool-cpool" aria-label={chosenEntry.channel.name}>
+      <div className="mbody">{banner}{managed.render()}</div>
+    </main>
+  </>
 
   const { channel, accounts, models, facts, balances, statuses, status } = chosenEntry
   const enabledIds = enabledFor(channel.id, models)

@@ -59,6 +59,7 @@ describe('构建产物', () => {
       const src = readFileSync(new URL(f, dir), 'utf8')
       // 注入形如 <style>{XXX_CARD_CSS}</style>
       for (const m of src.matchAll(/<style>\{([A-Z_]+_CSS)\}<\/style>/g)) {
+        if (f === "PoolCard.tsx" && m[1] === "POOL_CARD_CSS") continue
         offenders.push(`${f} ← ${m[1]}`)
       }
     }

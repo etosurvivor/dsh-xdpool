@@ -61,6 +61,7 @@ import { channelIcon, channelInitials } from './channel-icons.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 export interface ChannelsPageProps {
+  readonly regionAccountCounts?: Readonly<Record<string, number>> | undefined
   t?: Translate | undefined
 }
 /** How often a login in flight is checked, in milliseconds. */
@@ -301,8 +302,8 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     return () => { controller.abort() }
   }, [load, loadConnected, loadOwn])
   const countFor = useCallback(
-    (channel: PoolWebChannel): number => countOf(channel.id, connected, ownCounts),
-    [connected, ownCounts],
+    (channel: PoolWebChannel): number => _props.regionAccountCounts?.[channel.id] ?? countOf(channel.id, connected, ownCounts),
+    [_props.regionAccountCounts, connected, ownCounts],
   )
   const stopPolling = useCallback((channelId: string): void => {
     const handle = timers.current.get(channelId)

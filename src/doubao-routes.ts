@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { accountIdOf, type StoredDoubaoAccount } from './doubao-store.ts'
 /**
  * The Doubao lane's routes: sign in, report the session, read the quota.
  *
@@ -31,9 +33,10 @@ export interface DoubaoRouteOptions {
   /** The stored session, read fresh on each request. */
   session: () => DoubaoSession | undefined
   /** Adopt a session that a sign-in produced. */
-  save: (session: DoubaoSession) => void
+  save: (session: DoubaoSession, nickname?: string) => Promise<void>
   /** Forget the session. */
-  clear: () => void
+  clear: (id?: string) => Promise<void>
+  accounts: () => Promise<readonly StoredDoubaoAccount[]>
   models: { ready: Promise<void>; store: DoubaoModelStore; catalog: () => readonly LocalDoubaoModel[]; changed: () => void }
 }
 
@@ -77,10 +80,14 @@ export function registerDoubaoRoutes(ctx: Context, deps: DoubaoRouteOptions): vo
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
-          if (req.method === 'DELETE') {
-            deps.clear()
-            setDoubaoSession(undefined)
-            return json(res, 200, { ok: true, signedIn: false })
+          const externalId = (id: string): string => createHash('sha256').update(id).digest('hex').slice(0, 24)
+          if (req.method === 'DELETE' || req.method === 'PATCH') {
+            const id = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('account')
+            const selected = id === null ? undefined : (await deps.accounts()).find(account => externalId(account.id) === id)
+            if ((id !== null || req.method === 'PATCH') && selected === undefined) return json(res, 404, { error: '豆包账号不存在' })
+            if (req.method === 'PATCH' && selected !== undefined) await deps.save(selected.session, selected.nickname)
+            else await deps.clear(selected?.id)
+            return json(res, 200, { ok: true, signedIn: sessionUsable(deps.session()) })
           }
           if (req.method === 'POST') {
             /**
@@ -94,15 +101,20 @@ export function registerDoubaoRoutes(ctx: Context, deps: DoubaoRouteOptions): vo
             if (!result.ok || result.session === undefined) {
               return json(res, 200, { ok: false, signedIn: false, message: result.reason ?? '登录失败' })
             }
-            deps.save(result.session)
-            setDoubaoSession(result.session)
+            await deps.save(result.session)
             return json(res, 200, { ok: true, signedIn: true, message: '登录成功，会话已保存' })
           }
           if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
           const stored = deps.session()
+          const selectedId = stored === undefined ? undefined : accountIdOf(stored)
+          const accounts = (await deps.accounts()).map((account, index) => ({
+            id: externalId(account.id), nickname: account.nickname ?? `豆包账号 ${index + 1}`,
+            enabled: sessionUsable(account.session), preferred: account.id === selectedId,
+          }))
           return json(res, 200, {
             ok: true,
             signedIn: sessionUsable(stored),
+            accounts,
             ...(stored?.savedAt === undefined ? {} : { savedAt: stored.savedAt }),
           })
         } catch (error: unknown) {

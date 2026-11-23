@@ -22,6 +22,7 @@ import {
   isEncryptedFieldWrapper,
   openEncryptedField,
   readAtRestKey,
+  readAtRestKeyById,
   atRestKeyFor,
 } from './at-rest.ts'
 
@@ -91,7 +92,16 @@ export const WORKBUDDY_AUTH_FILE_ENV = 'WORKBUDDY_AUTH_FILE'
  */
 export interface WorkBuddySkippedFile {
   path: string
-  reason: 'encrypted' | 'expired' | 'unreadable' | 'malformed'
+  /**
+   * `key-rotated` is separated from `encrypted` on purpose (#178).
+   *
+   * Both mean "this file is sealed and we cannot open it", but the FIX differs: an
+   * `encrypted` file opens once the desktop app has run and handed over its key, while a
+   * file sealed under a keyId no installed build produces will NEVER open that way — the
+   * vendor rotated the at-rest key and the old envelope is orphaned. Reporting both as
+   * 「启动一次 WorkBuddy」 sent the user to do something that could not work.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed'
 }
 
 export interface WorkBuddyCredential {
@@ -606,7 +616,21 @@ async function skipReasonFor(path: string): Promise<WorkBuddySkippedFile['reason
   } catch {
     return 'unreadable'
   }
-  if (text.includes('"$wbEncrypted"')) return 'encrypted'
+  if (text.includes('"$wbEncrypted"')) {
+    /**
+     * Distinguish "the key is not loaded yet" from "the key no longer exists".
+     *
+     * The envelope records the keyId it was sealed under; asking for that id answers
+     * whether an installed build can ever produce it. When it cannot, the desktop app is
+     * not the problem and starting it is wasted effort.
+     */
+    const sealedUnder = /"keyId"\s*:\s*"([0-9a-f]{16})"/u.exec(text)?.[1]
+    if (sealedUnder !== undefined) {
+      const key = await readAtRestKeyById(sealedUnder)
+      if (key === undefined) return 'key-rotated'
+    }
+    return 'encrypted'
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -1177,6 +1201,10 @@ export class WorkBuddyAccountPool {
   async scan(): Promise<WorkBuddyAccount[]> {
     const found: WorkBuddyCredential[] = []
     const skipped: WorkBuddySkippedFile[] = []
+    // The plugin's own data directory is a scan source too: `import` writes
+    // `<md5prefix>.json` snapshots there, and every credential in it is an
+    // account the user deliberately parked. Without this the snapshots were
+    // written and never read back.
     // The plugin's own data directory is a scan source too: `import` writes
     // `<md5prefix>.json` snapshots there, and every credential in it is an
     // account the user deliberately parked. Without this the snapshots were

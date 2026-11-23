@@ -74,6 +74,13 @@ export const POOL_PROVIDER_BY_REGION = {
  * Display name only. The provider ids above are what the host matches on when it
  * persists a selection, so renaming a group must never touch them.
  */
+/**
+ * What the picker calls each lane, named after the VENDOR rather than after this plugin.
+ *
+ * `XD Pool（国内版）` described the implementation, not the product: a reader looking for
+ * their WorkBuddy models had to know that "XD Pool" meant them. The other fourteen channels
+ * are already listed under their own names, so these two read as the odd ones out.
+ */
 export const POOL_NAME_BY_REGION = {
   cn: 'WorkBuddy 国内版',
   global: 'WorkBuddy 国际版',

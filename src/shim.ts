@@ -36,6 +36,7 @@ import {
   resolveComboMember,
   type ComboMember,
   type ComboModelRow,
+  type HostModelRow,
 } from './combos.ts'
 import { combosOf, type AggregateStore } from './store.ts'
 import { paidAlternativeFor } from './siblings.ts'
@@ -215,6 +216,18 @@ export interface WorkBuddyShimOptions {
    * threading an argument nobody reads.
    */
   usageRecorder?: UsageRecorder
+  /**
+   * The scan-login channel rows, for chain members that name one — issue #177.
+   *
+   * A chain may mix pool models, aggregate models and channel models. Without this the channel
+   * half resolved to undefined and was silently dropped, so a chain of only channel members
+   * reached the executor with zero members and answered `combo_missing` — while the routing page
+   * showed the same chain as valid.
+   *
+   * Injected rather than imported: the lane is async and owns its own 60s cache, and this shim
+   * must not build one.
+   */
+  hostRows?: () => Promise<readonly HostModelRow[]>
   /**
    * The second lane: providers the user holds a key for.
    *
@@ -818,6 +831,34 @@ function withBareModelId(raw: string, modelId: string): string {
         if (event.kind === 'done') {
           finish = event.finishReason
           continue
+        }
+        /**
+         * The channel reported a failure — issue #195.
+         *
+         * This is the difference between "the model said nothing" and "the
+         * upstream refused". Answering `finish_reason:"stop"` with empty content
+         * made the host classify a real failure as `EMPTY_RESPONSE`, which is in
+         * `DEFAULT_RETRYABLE_CODES`: it retried until backoff ran out and the
+         * user never learned why. The status the host reported travels through
+         * when it has one; 502 is the honest default for "a channel in this
+         * deployment failed".
+         */
+        if (event.kind === 'failed') {
+          const status = event.status !== undefined && event.status >= 400 && event.status < 600
+            ? event.status
+            : 502
+          const message = `channel ${target.channel}: ${event.message}`
+          if (started) {
+            // The 200 and the first deltas are already on the wire; the only
+            // truthful thing left is an error frame followed by the terminator,
+            // so the client closes instead of reading this as a short answer.
+            res.write(`data: ${JSON.stringify({ error: { message, type: 'channel_upstream_error' } })}\n\n`)
+            res.write('data: [DONE]\n\n')
+            res.end()
+            return
+          }
+          writeOpenAIError(res, status, 'channel_upstream_error', message)
+          return
         }
         const delta = event.delta
         if (typeof delta.content === 'string') text += delta.content
@@ -1562,6 +1603,8 @@ function withBareModelId(raw: string, modelId: string): string {
             } else if (event.kind === 'done') {
               if (event.finishReason === 'abort') throw memberSignal.reason ?? new Error('channel aborted the response')
               if (event.finishReason !== '') finishReason = event.finishReason
+            } else if (event.kind === 'failed') {
+              throw new Error(event.message)
             } else {
               // `channels.turn` yields a structured delta (OpenAI-shaped already),
               // so it is passed through untouched rather than re-mapped.

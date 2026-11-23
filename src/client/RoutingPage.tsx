@@ -339,7 +339,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
     setEditing(draft.key)
   }, [])
   return (
-    <div className="dsm-xdpool-rt">
+    <main className="main"><div className="mbody dsm-xdpool-rt">
       <style>{ROUTING_CARD_CSS}</style>
       <PageHero
         title={t?.('route.title') ?? 'Routing'}
@@ -428,7 +428,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
                 </button>
               </div>
             </div>}
-    </div>
+    </div></main>
   )
 }
 /**

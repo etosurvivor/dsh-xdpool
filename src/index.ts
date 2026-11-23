@@ -12,7 +12,31 @@ import { DoubaoAdapter, DOUBAO_PROVIDER_ID } from './doubao-adapter.ts'
 import { DoubaoModelStore, doubaoModelCatalog } from './doubao-model-store.ts'
 const DOUBAO_LANE_CHANNEL = 'doubao'
 import { registerDoubaoRoutes } from './doubao-routes.ts'
-import { readStoredSession, removeStoredSession, writeStoredSession } from './doubao-store.ts'
+import { registerChannelUsageRoute } from './channel-usage-route.ts'
+import { isUsageStrategy, readChannelUsage, writeChannelUsage } from './channel-usage.ts'
+import { MarvisHostAdapter, MARVIS_PROVIDER_ID } from './marvis-host-adapter.ts'
+import { registerMarvisRoutes } from './marvis-routes.ts'
+import { AstudioHostAdapter, ASTUDIO_PROVIDER_ID } from './astudio-host-adapter.ts'
+import { registerAstudioRoutes } from './astudio-routes.ts'
+import { defaultAstudioAccount } from './astudio-store.ts'
+import { AccioHostAdapter, ACCIO_PROVIDER_ID } from './accio-host-adapter.ts'
+import { registerAccioRoutes } from './accio-routes.ts'
+import { defaultAccioCredential } from './accio-store.ts'
+import { MonkeycodeHostAdapter } from './monkeycode-host-adapter.ts'
+import { registerMonkeycodeRoutes } from './monkeycode-routes.ts'
+import { monkeycodeCredentialFor } from './monkeycode-store.ts'
+import { MONKEYCODE_CN, MONKEYCODE_INTL } from './monkeycode-protocol.ts'
+import { BaizhiHostAdapter, BAIZHI_PROVIDER_ID } from './baizhi-host-adapter.ts'
+import { registerBaizhiRoutes } from './baizhi-routes.ts'
+import { defaultBaizhiCredential } from './baizhi-store.ts'
+import { AutoclawHostAdapter } from './autoclaw-host-adapter.ts'
+import { registerAutoclawRoutes } from './autoclaw-routes.ts'
+import { registerMagicrewRoutes } from './magicrew-routes.ts'
+import { autoclawCredentialFor } from './autoclaw-store.ts'
+import { AUTOCLAW_CN, AUTOCLAW_INTL } from './autoclaw-protocol.ts'
+import { defaultMarvisAccount, readMarvisAccounts } from './marvis-store.ts'
+import { DOUBAO_MODELS } from './doubao-catalog.ts'
+import { readStoredAccounts, readStoredSession, removeStoredAccount, removeStoredSession, writeStoredAccount } from './doubao-store.ts'
 import { setDoubaoSession } from './doubao-upstream.ts'
 import type { DoubaoSession } from './doubao-auth.ts'
 import { dirname, join } from 'node:path'
@@ -261,6 +285,7 @@ import {
   unignoreAccount,
 } from './ignored.ts'
 import { adoptLegacyDataDir, describeProviderIdRename } from './migrate.ts'
+import { runCompatMigrations } from './compat-migrate.ts'
 import { fileURLToPath } from 'node:url'
 /**
  * This plugin's install root, the tree its own provider is assembled from.
@@ -366,6 +391,15 @@ export const inject = ['llm', 'settings']
  * the mechanism the single-account connector uses.
  */
 export const XDPOOL_SETTINGS_NS = 'xdpool' as SettingsNamespace
+
+/**
+ * Where the own-channel adapter refresher is published.
+ *
+ * The route registrations happen before the adapters exist, so a module-level slot is the only
+ * place both halves can agree on. It is reset each `apply`, so two mounts in one process cannot
+ * call a disposed handle.
+ */
+const ownAdapterRefresherSlot: { current: (() => void) | undefined } = { current: undefined }
 /** Plugin configuration. */
 export interface Config {
   /** Explicit WorkBuddy desktop auth-file path override. */
@@ -393,6 +427,13 @@ export interface Config {
    * Absent reads as `priority`.
    */
   distribution?: 'priority' | 'round-robin' | 'balanced' | 'sticky' | 'expiry'
+  /**
+   * Per-channel usage order, overriding `distribution` for that channel alone.
+   *
+   * A channel with no entry follows `distribution`, so an install that never opened the channel
+   * page behaves exactly as before.
+   */
+  channelDistribution?: Readonly<Record<string, 'priority' | 'round-robin' | 'balanced' | 'sticky' | 'expiry'>>
   /**
    * Account ids switched off on the card. A disabled account is never picked
    * to serve a request, but it stays in the pool and on the card so it can be
@@ -454,6 +495,21 @@ export interface Config {
    * (the aggregate switch does not govern it — it is not an aggregate provider).
    */
   freeLane?: boolean
+  /**
+   * Doubao model ids the user switched OFF on the card — issue #196.
+   *
+   * A DISABLE list, not an allow list, and the direction is the fix. The card
+   * keeps its ticks in the browser's localStorage, which this process cannot
+   * read, so `DoubaoHostAdapter.listModels` published the whole live roster
+   * while the card showed "4/16". The card mirrors the result here.
+   *
+   * An empty list means "nothing switched off" — which is also what every
+   * install starts as, because a settings array nobody has written yet reads as
+   * `[]`. Storing the complement instead would make a fresh install publish an
+   * empty group until the card was opened once: exactly the trap #122 documented
+   * for `enabledModelIds`, and it is avoided by keeping the polarity.
+   */
+  doubaoDisabledModels?: string[]
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {
@@ -623,6 +679,18 @@ export const Config: z<Config> = z.object({
   authFile: asVolatile(z.string().description('WorkBuddy desktop auth file (defaults to the app own location)')),
   cooldownMs: asVolatile(z.number().step(1).min(1000).default(60000).description('Rate-limit cooldown per account, in milliseconds')),
   distribution: asVolatile(z.union(['priority', 'round-robin', 'balanced', 'sticky', 'expiry']).default('priority').description('How requests are spread: priority (drain one), round-robin (in order), balanced (idle-weighted random), sticky (one account per conversation, new conversations rotate), or expiry (spend the account whose credit packs expire soonest)')),
+  /**
+   * Per-channel usage order, overriding `distribution` for that channel alone.
+   *
+   * The pool-wide setting is right for the two WorkBuddy lanes, where the accounts are one
+   * vendor's and one strategy suits them all. It is wrong for a channel with two or three
+   * accounts of its own: draining one CodeArts account first is a different decision from
+   * draining one WorkBuddy account first, and until now there was no way to say so.
+   *
+   * A channel with no entry uses `distribution`, so nothing changes for anyone who does not set
+   * one — the same shape `creditReserves` uses for per-account overrides.
+   */
+  channelDistribution: asVolatile(z.dict(z.union(['priority', 'round-robin', 'balanced', 'sticky', 'expiry'])).default({}).description('Per-channel usage order; a channel with no entry follows the pool-wide setting')),
   disabledAccountIds: asVolatile(z.array(z.string()).default([]).description('Account ids excluded from the pool (empty = every discovered account participates)')),
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
@@ -747,7 +815,8 @@ let freeLaneSwitch: (enabled: boolean) => void = () => {}
  * because its models read the shim origin at construction time.
  */
 export function apply(ctx: Context, config: Config = {}): void {
-  // installDoubaoWork(ctx)
+  // A fresh mount must not call the previous mount's disposed handles.
+  ownAdapterRefresherSlot.current = undefined
   const core = createCore(ctx.logger)
   // Cross-generation guard, checked ONCE at load.
   //
@@ -781,6 +850,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   } else if (migration.skipped === 'failed') {
     recordStartupNote(`could not adopt pre-rename state into ${migration.to}; continuing with current data`)
   }
+  // 2.7.x 老数据的兼容迁移（src/compat-migrate.ts）：目前是把豆包的单会话文件落盘成多账号
+  // 格式，旧文件原样保留。异步、尽力而为、永不抛错 —— 读豆包账号的一侧本来就会合并旧文件，
+  // 所以这一步晚几毫秒完成也不会让任何账号「暂时消失」。
+  void runCompatMigrations().then(
+    notes => { for (const note of notes) recordStartupNote(note) },
+    () => { /* runCompatMigrations never rejects; this is belt and braces */ },
+  )
   // The permanent ignore list, read ONCE here (synchronously) and kept live.
   //
   // Loaded at apply time rather than on the first scan because `apply()` is
@@ -977,6 +1053,23 @@ export function apply(ctx: Context, config: Config = {}): void {
     // re-arms it without a host restart. An absent block means off, which is why
     // this passes `enabled: false` explicitly rather than leaving it undefined.
     core.scheduler.applyConfig(automationOptions(automation))
+    /**
+     * And finally: tell the HOST that the model list just changed.
+     *
+     * `applySelection` above only swaps the selection inside OUR catalogue. The
+     * host's picker renders whatever its own cached provider snapshot holds, and
+     * that cache is keyed by the identity of the `profiles` map (see
+     * `adapter.ts/ makeProvider`). Nothing in this function rebuilds it, so a
+     * save that narrowed the list left the picker showing the old one — the
+     * user unticks a model, presses save, the settings file is correct, and the
+     * model is still in the picker until DSH restarts or they press "refetch
+     * models". That is the report this line fixes.
+     *
+     * It is a no-op during the very first apply (the real implementation is
+     * assigned further down, once the adapters exist), which is why it is safe
+     * to call unconditionally here.
+     */
+    invalidateCatalog()
   }
   // ---------------------------------------------------------------------
   // Settings registration, on whichever host line is running.
@@ -1270,6 +1363,7 @@ function canonicalJson(value: unknown): string {
   const adoptDoubaoSession = (session: DoubaoSession | undefined): void => {
     doubaoSessionRevision += 1
     doubaoSession = session
+    try { doubaoAdapterHandle?.replace([DOUBAO_PROVIDER_ID]) } catch { /* adapter disposed */ }
     setDoubaoSession(session)
     try { doubaoAdapterHandle?.replace([DOUBAO_PROVIDER_ID]) } catch { /* disposed during shutdown */ }
     invalidateDoubaoLane?.()
@@ -1360,7 +1454,14 @@ function canonicalJson(value: unknown): string {
    * `relaySettingsOf` is what preserves that, since the relay's own settings
    * object has no reason to carry a list it never consults.
    */
-  const lanModelsOf = (): readonly string[] | undefined => readAggregateSettingsSync().relay?.models
+  /*
+    「按账号池启用列表」时不限制（返回 undefined = 全放行账号池启用的模型），
+    「自定义」时只放行存下的列表。旧配置没有 modelsMode，按原来的规则走 models。
+  */
+  const lanModelsOf = (): readonly string[] | undefined => {
+    const saved = readAggregateSettingsSync().relay
+    return saved?.modelsMode === 'pool' ? undefined : saved?.models
+  }
   /**
    * The login channels' models, as the route editor needs them.
    *
@@ -1469,7 +1570,11 @@ function canonicalJson(value: unknown): string {
     status: () => relay.status(),
     shared: () => readAggregateSettingsSync().relay?.models,
     roster: () => shim.roster(),
-    warn: error => ctx.logger.warn('heybash-xdpool: gateway roster failed', error),
+    mode: () => {
+      const saved = readAggregateSettingsSync().relay
+      return saved?.modelsMode ?? (saved?.models === undefined ? 'pool' : 'custom')
+    },
+    warn: error => ctx.logger.warn('dsh-xdpool: gateway roster failed', error),
   })
   /**
    * Estimated credit spend, read from the pack's own token ledger.
@@ -1541,6 +1646,8 @@ function canonicalJson(value: unknown): string {
   // Same-origin routes backing the Heybash settings card. `webServer`
   // is an optional service: on a headless profile without it, no card routes
   // mount and the card shows an offline banner — the provider still works.
+  const trustedHosts = (): readonly string[] => []
+
   ctx.inject(['webServer'], (webCtx) => {
     /**
      * Doubao's three routes.
@@ -1549,6 +1656,36 @@ function canonicalJson(value: unknown): string {
      * this process starts, and the quota reads the windows the account holds. Neither is
      * something the pack can answer for a vendor it has no adapter for.
      */
+    /**
+     * Marvis's four routes: session, browser sign-in, paste, wallet.
+     *
+     * `adopted` re-reads the store so the adapter's next `listModels` sees a fresh sign-in — the
+     * adapter reads the account per call, so nothing else has to be rebuilt.
+     */
+    /**
+     * AStudio's four routes: session, paste, wallet, check-in.
+     */
+    /**
+     * Set once the adapters are registered; every channel route calls it after a sign-in.
+     *
+     * A closure rather than a direct reference because the routes are mounted before the
+     * adapters exist, and the value they need is only known afterwards.
+     */
+    registerAstudioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerAccioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerMonkeycodeRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerBaizhiRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerAutoclawRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerMagicrewRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerMarvisRoutes(webCtx, {
+      accounts: async () => (await readMarvisAccounts()).map(account => ({
+        openid: account.openid,
+        ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
+        loginType: account.loginType,
+      })),
+      adopted: () => { ownAdapterRefresherSlot.current?.() },
+      trustedHosts,
+    })
     registerDoubaoRoutes(webCtx, {
       session: () => doubaoSession,
       models: { ready: doubaoModelsReady, store: doubaoModelStore, catalog: doubaoModelCatalog, changed: () => {
@@ -1556,15 +1693,18 @@ function canonicalJson(value: unknown): string {
         try { doubaoAdapterHandle?.replace([DOUBAO_PROVIDER_ID]) } catch { /* disposed */ }
         void channelLane.rows().catch((error: unknown) => ctx.logger.warn('heybash-xdpool: could not refresh Doubao model list', error))
       } },
-      save: (session) => {
+      accounts: readStoredAccounts,
+      save: async (session, nickname) => {
+        await writeStoredAccount(session, nickname)
         adoptDoubaoSession(session)
-        void writeStoredSession(session)
       },
-      clear: () => {
-        adoptDoubaoSession(undefined)
-        void removeStoredSession()
+      clear: async (id) => {
+        if (id === undefined) await removeStoredSession()
+        else await removeStoredAccount(id)
+        adoptDoubaoSession(await readStoredSession())
       },
     })
+    registerChannelUsageRoute(webCtx, { pool: () => current().distribution ?? 'priority' })
     return registerPoolStatusRoute(webCtx, {
     pool: core.pool,
     routeLastUsed: (sessionId, chainId) => shim.routeLastUsed(sessionId, chainId),
@@ -1955,6 +2095,7 @@ function canonicalJson(value: unknown): string {
         // Passed through as written: an empty array is "share nothing", a
         // decision, not an absence. The store trims and de-duplicates on the way in.
         ...(patch.models === undefined ? {} : { models: patch.models }),
+        ...(patch.modelsMode === undefined ? {} : { modelsMode: patch.modelsMode }),
       }
       await writeRelaySetting(wanted)
       // Re-evaluate the listener from what was actually persisted, not from the
@@ -2123,6 +2264,24 @@ function canonicalJson(value: unknown): string {
         let releaseAdapterGlobal: AdapterHandle | undefined
         let releaseAdapterAggregate: AdapterHandle | undefined
         let releaseAdapterFree: AdapterHandle | undefined
+        let releaseAdapterMarvis: AdapterHandle | undefined
+        /**
+         * The channels this plugin serves itself.
+         *
+         * Declared in the SAME scope that registers them, so the disposers are reachable from
+         * both the registration block and the sign-in refresh.
+         */
+        let releaseAdapterAstudio: AdapterHandle | undefined
+        let releaseAdapterAccio: AdapterHandle | undefined
+        let releaseAdapterMonkeycode: AdapterHandle | undefined
+        let releaseAdapterMonkeycodeIntl: AdapterHandle | undefined
+        let releaseAdapterBaizhi: AdapterHandle | undefined
+        let releaseAdapterAutoclaw: AdapterHandle | undefined
+        let releaseAdapterAutoclawCn: AdapterHandle | undefined
+        const registerExtraAdapter = (routes: string[], adapter: Parameters<typeof ctx.llm.registerAdapter>[1]): AdapterHandle | undefined => {
+          try { return ctx.llm.registerAdapter(routes, adapter) }
+          catch (error: unknown) { ctx.logger.warn('heybash-xdpool: optional channel unavailable', routes[0], describeError(error)); return undefined }
+        }
         let releaseDirectory: (() => void) | undefined
         // Adapters first, in a try of their own, and ONLY THEN the directory.
         //
@@ -2157,6 +2316,89 @@ function canonicalJson(value: unknown): string {
             [XDPOOL_FREE_PROVIDER],
             adaptersByRegion.free.adapter,
           )
+          /**
+           * Marvis, the fifteenth channel.
+           *
+           * Its account is an OAuth session rather than a cookie jar, and the gateway wants a
+           * device fingerprint on every request — neither fits the pack's generic flow, so it is
+           * served here like Doubao is.
+           */
+          releaseAdapterMarvis = registerExtraAdapter(
+            [MARVIS_PROVIDER_ID],
+            new MarvisHostAdapter({ account: () => defaultMarvisAccount() }),
+          )
+          /**
+           * AStudio, the sixteenth channel.
+           *
+           * Its gateway address and api_key both travel with the credentials, which is why the
+           * adapter resolves an endpoint per call instead of holding a base URL.
+           */
+          releaseAdapterAstudio = registerExtraAdapter(
+            [ASTUDIO_PROVIDER_ID],
+            new AstudioHostAdapter({ account: () => defaultAstudioAccount() }),
+          )
+          /**
+           * Accio, the nineteenth channel.
+           *
+           * Its wire is Gemini-shaped with the token in the body, so it has its own adapter
+           * rather than sharing the OpenAI-shaped one.
+           */
+          releaseAdapterAccio = registerExtraAdapter(
+            [ACCIO_PROVIDER_ID],
+            new AccioHostAdapter({ credential: () => defaultAccioCredential() }),
+          )
+          /** MonkeyCode, both sites: an Anthropic-shaped gateway behind a session cookie. */
+          releaseAdapterMonkeycode = registerExtraAdapter(
+            [MONKEYCODE_CN.id],
+            new MonkeycodeHostAdapter({ site: MONKEYCODE_CN, credential: () => monkeycodeCredentialFor(MONKEYCODE_CN.id) }),
+          )
+          releaseAdapterMonkeycodeIntl = registerExtraAdapter(
+            [MONKEYCODE_INTL.id],
+            new MonkeycodeHostAdapter({ site: MONKEYCODE_INTL, credential: () => monkeycodeCredentialFor(MONKEYCODE_INTL.id) }),
+          )
+          /** 百智云, the twenty-third channel: Anthropic wire, daily credit behind a PoW. */
+          releaseAdapterBaizhi = registerExtraAdapter(
+            [BAIZHI_PROVIDER_ID],
+            new BaizhiHostAdapter({ credential: () => defaultBaizhiCredential() }),
+          )
+          /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
+          releaseAdapterAutoclaw = registerExtraAdapter(
+            [AUTOCLAW_INTL.id],
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
+          )
+          releaseAdapterAutoclawCn = registerExtraAdapter(
+            [AUTOCLAW_CN.id],
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
+          )
+          /**
+           * A sign-in must reach the picker without a restart.
+           *
+           * These adapters re-read their store on every `listModels`, but the HOST caches the
+           * model list per provider and only rebuilds it when the route set is re-committed.
+           * Calling `replace` with the unchanged id is the documented way to say "this route is
+           * served by a rebuilt adapter" — it publishes `llm/adapters-updated`, which is what
+           * refreshes every open view. Without it a freshly signed-in channel stays invisible
+           * until DSH restarts, which is exactly the complaint that started this whole batch.
+           */
+          ownAdapterRefresherSlot.current = (): void => {
+            for (const [handle, route] of [
+              [releaseAdapterMarvis, MARVIS_PROVIDER_ID],
+              [releaseAdapterAstudio, ASTUDIO_PROVIDER_ID],
+              [releaseAdapterBaizhi, BAIZHI_PROVIDER_ID],
+              [releaseAdapterAccio, ACCIO_PROVIDER_ID],
+              [releaseAdapterMonkeycode, MONKEYCODE_CN.id],
+              [releaseAdapterMonkeycodeIntl, MONKEYCODE_INTL.id],
+              [releaseAdapterAutoclaw, AUTOCLAW_INTL.id],
+              [releaseAdapterAutoclawCn, AUTOCLAW_CN.id],
+            ] as const) {
+              if (handle === undefined) continue
+              try {
+                handle.replace([route])
+              } catch {
+                // A disposed handle answers here; the next mount re-registers it.
+              }
+            }
+          }
         } catch (error: unknown) {
           // An adapter that cannot be created is not survivable — the picker
           // would advertise a provider with nothing behind it — so this is the
@@ -2167,8 +2409,14 @@ function canonicalJson(value: unknown): string {
           releaseAdapterGlobal?.()
           releaseAdapterAggregate?.()
           releaseAdapterFree?.()
-          doubaoAdapterHandle?.()
-          doubaoAdapterHandle = undefined
+          releaseAdapterMarvis?.()
+          releaseAdapterAstudio?.()
+          releaseAdapterAccio?.()
+          releaseAdapterMonkeycode?.()
+          releaseAdapterMonkeycodeIntl?.()
+          releaseAdapterBaizhi?.()
+          releaseAdapterAutoclaw?.()
+          releaseAdapterAutoclawCn?.()
           return
         }
         try {
@@ -2275,6 +2523,24 @@ function canonicalJson(value: unknown): string {
         void aggregateCatalog.onChange(() => {
           invalidateCatalog()
         })
+        /**
+         * The two gateway catalogues get the same treatment, which they never had.
+         *
+         * `applyConfigFromSource` now invalidates on every settings apply (see the
+         * note there), but a catalogue can also move WITHOUT a settings write: the
+         * startup seed and every "refetch models" land through
+         * `updateFromUpstream`, and an account swap re-seeds it. Those paths reach
+         * the host through this subscription instead of through a settings event.
+         *
+         * Registered through `ctx.effect` so a plugin reload disposes them: the
+         * aggregate and free subscriptions above hand their disposer away, which
+         * leaks one listener per reload. New subscriptions do not repeat that.
+         */
+        for (const catalog of [core.catalogs.cn, core.catalogs.global]) {
+          ctx.effect(() => catalog.onChange(() => {
+            invalidateCatalog()
+          }))
+        }
         // The same for the free lane: its roster is read live, so a
         // listing that lands after startup has to be able to move the picker
         // without a restart. This is also what makes a failed refresh honest —
@@ -2288,8 +2554,8 @@ function canonicalJson(value: unknown): string {
           releaseAdapterGlobal?.()
           releaseAdapterAggregate?.()
           releaseAdapterFree?.()
-          doubaoAdapterHandle?.()
-          doubaoAdapterHandle = undefined
+          releaseAdapterMarvis?.()
+          releaseAdapterAstudio?.()
           releaseDirectory?.()
         }
         try {

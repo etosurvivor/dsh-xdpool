@@ -56,7 +56,33 @@ export const CHANNEL_ICONS: Readonly<Record<string, string>> = Object.freeze({
  * A Chinese display name has no ASCII letters to take, so the rule below returns an empty
  * mark — a channel with a blank tile. Doubao is the first such name.
  */
-const INITIALS_BY_NAME: Readonly<Record<string, string>> = { 豆包: 'DB' }
+/**
+ * 纯中文名的渠道，标识要手工给。
+ *
+ * `channelInitials` 抽的是拉丁字母，中文名抽出来是空串 —— 界面上就是一个空白方块。
+ * 这里逐个补齐；重复的也不行（两个渠道都叫 AC 的话，读者分不出是哪个）。
+ */
+const INITIALS_BY_NAME: Readonly<Record<string, string>> = {
+  '豆包': 'DB',
+  '超级麦吉': 'MJ',
+  'MagiCrew 国际': 'MI',
+  '百智云': 'BZ',
+  '腾讯 Marvis': 'MV',
+  '智谱 GLM (CN)': 'GL',
+  '阿里云': 'AL',
+  'WorkBuddy 国内版': 'WB',
+  'WorkBuddy 国际版': 'WI',
+  'Qoder 国内版': 'QD',
+  'Qoder 国际版': 'QI',
+  'MonkeyCode 国际': 'MK',
+  'MonkeyCode': 'MC',
+  'AutoClaw 国际': 'AI',
+  'AutoClaw 国内': 'AW',
+  'Accio': 'AO',
+  'AStudio': 'AS',
+  'AutoClaw 国际版': 'AI',
+  'AutoClaw 国内版': 'AC',
+}
 
 export function channelInitials(name: string): string {
   const fixed = INITIALS_BY_NAME[name.trim()]
@@ -80,6 +106,56 @@ export function channelInitials(name: string): string {
  * Returning undefined rather than a placeholder keeps the decision in one place:
  * the caller draws the initials tile, so there is exactly one fallback rule.
  */
+/**
+ * 厂商图标。
+ *
+ * 两个来源，先查 JS 里那一份（早期手写的），
+ * 再回退到设计稿的 CSS 变量。
+ *
+ * 为什么要两个：`icons.css` 里有 20 家，JS 里只有 9 家。
+ * 提取脚本一直没读 icons.css，所以那 11 家一直显示首字母块 ——
+ * 而设计稿早就把它们画好了。
+ *
+ * CSS 变量无法在 JS 里读成字符串，所以这里返回一个
+ * 特殊标记 `css:--icon-xxx`，由 BrandTile 写成 `var(--icon-xxx)`。
+ */
+/**
+ * 设计稿 `icons.css` 里真实有定义的图标变量名。
+ *
+ * 这张表必须和 design-css.ts 里的 `--icon-*` 变量一致 ——
+ * 多写一个就会得到一个解析失败的 `var()`，图不显示还不报错。
+ * 判断方法：`grep -oE '--icon-[a-z0-9-]+' src/client/design-css.ts | sort -u`
+ */
+const CSS_ICON_NAMES: ReadonlySet<string> = new Set([
+  'accio', 'astudio', 'autoclaw', 'baizhi', 'buddy', 'cline', 'codearts',
+  'doubao', 'gemini', 'lobsterai', 'loomy', 'marvis', 'minimax',
+  'monkeycode', 'qoder', 'qodercn', 'raccoon', 'trae', 'workbuddy', 'zcode',
+])
+
 export function channelIcon(id: string): string | undefined {
-  return CHANNEL_ICONS[id]
+  const own = CHANNEL_ICONS[id]
+  if (own !== undefined) return own
+  /* 设计稿的图标变量名与渠道 id 对不上的几家，单独对照 */
+  const CSS_ALIAS: Readonly<Record<string, string>> = {
+    'lobster': 'lobsterai',
+    'gemini-code-assist': 'gemini',
+    'autoclaw-global': 'autoclaw',
+    'autoclaw-cn': 'autoclaw',
+    'monkeycode-global': 'monkeycode',
+    'monkeycode-cn': 'monkeycode',
+  }
+  const cssName = CSS_ALIAS[id] ?? id
+  /*
+    只有设计稿真的定义了这个变量才返回 `css:`。
+
+    原来这里无条件返回 `css:--icon-<id>`，于是调用方
+    `channelIcon(id) ?? providerIcon(id)` 的 `??` **永远不会执行** ——
+    聚合页的 77 家厂商拿到的是 `var(--icon-anthropic)`，
+    而这个变量根本不存在（icons.css 只有 20 家登录渠道的图），
+    于是背景图永远是 none。
+
+    现在只有真存在的才用变量，其余返回 undefined，让调用方去查
+    provider-icons 的 76 家美术。
+  */
+  return CSS_ICON_NAMES.has(cssName) ? `css:--icon-${cssName}` : undefined
 }

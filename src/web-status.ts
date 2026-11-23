@@ -18,6 +18,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { originTrusted } from './origin-trust.ts'
+import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
@@ -85,6 +87,7 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
+import { POOL_UPDATE_CHECK_PATH } from './status-paths.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -261,6 +264,15 @@ export interface PoolStatusRouteOptions {
    */
   channelsDocument?: () => PoolWebChannelsStatus
   /**
+   * How each channel picks its account, and the pool-wide default.
+   *
+   * Read from the plugin's own file rather than the host's settings document: the host's write
+   * path for a plugin section accepts only its own toggle, so the per-channel overrides live where
+   * this plugin already keeps state.
+   */
+  channelUsage?: () => { pool: string; channels: Record<string, string> }
+  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<void>
+  /**
    * The chains plus the roster their members are drawn from, built host-side.
    *
    * One dep because the two halves are the same question asked twice — "what can
@@ -323,17 +335,6 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) })
   res.end(payload)
-}
-/** Loopback browser origins only; other devices are refused. */
-function loopbackOrigin(req: IncomingMessage): boolean {
-  const origin = req.headers.origin
-  if (origin === undefined) return true
-  try {
-    const { hostname } = new URL(origin)
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1'
-  } catch {
-    return false
-  }
 }
 /** Smallest possible POST body reader, capped so a hung or oversized body
  *  cannot pin memory on the Host. Returns `{}` for an empty body. */
@@ -680,6 +681,27 @@ function parseProviderId(body: Record<string, unknown>): string | undefined {
   return isProviderId(providerId) ? providerId : undefined
 }
 /**
+ * 注册表模型的显示信息（名字 / 识图 / 推理），按 id 索引。
+ *
+ * 聚合页只拿得到模型 id 列表；没有这一份，未接入厂商的卡片只能把
+ * claude-opus-4-7 这种 id 当名字显示。只收注册表写明的字段，null 一律不传。
+ */
+function aggregateModelMetaOf(
+  models: readonly { id: string; name: string; vision: boolean | null; reasoning: boolean | null }[],
+): Record<string, { name: string; vision?: boolean; reasoning?: boolean }> | undefined {
+  if (!Array.isArray(models) || models.length === 0) return undefined
+  const meta: Record<string, { name: string; vision?: boolean; reasoning?: boolean }> = {}
+  for (const model of models) {
+    if (model === null || typeof model !== 'object' || typeof model.id !== 'string') continue
+    meta[model.id] = {
+      name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id,
+      ...model.vision === true ? { vision: true } : {},
+      ...model.reasoning === true ? { reasoning: true } : {},
+    }
+  }
+  return meta
+}
+/**
  * Build the document the aggregate card renders from one store read.
  *
  * The provider rows NEVER carry the key — only whether one is present. That is
@@ -748,6 +770,10 @@ export function aggregateStatusOf(
       // showing a switch that cannot do anything.
       keyCount: providerApiKeys(setting).length,
       ...setting.distribution === undefined ? {} : { distribution: setting.distribution },
+      ...(() => {
+        const modelMeta = aggregateModelMetaOf(provider.models)
+        return modelMeta === undefined ? {} : { modelMeta }
+      })(),
     })
   }
   return {
@@ -1037,12 +1063,28 @@ export async function poolWebStatus(
  */
 export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptions): void {
   ctx.effect(() => {
+    const disposeChannels = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_CHANNELS_PATH,
+      handler: (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.channelsDocument === undefined) {
+          return json(res, 503, { error: 'the login channels are not available in this build' })
+        }
+        try {
+          json(res, 200, deps.channelsDocument())
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
     const disposeStatus = ctx.webServer.register({
       kind: 'exact',
       path: POOL_STATUS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
           // The card asks for one region at a time; an unknown value falls back
           // to cn rather than 400-ing, because the tab strip is not the source
@@ -1067,7 +1109,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_USAGE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.usage === undefined) {
           return json(res, 503, { error: 'usage accounting is not available in this build' })
         }
@@ -1083,7 +1125,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_ROUTE_LAST_USED_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         const params = new URL(req.url ?? '/', 'http://localhost').searchParams
         const session = params.get('session') ?? ''
         const chain = params.get('chain') ?? ''
@@ -1109,7 +1151,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_CATALOG_REFRESH_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.refreshCatalog === undefined) {
           return json(res, 503, { error: 'catalog refresh is not available in this build' })
         }
@@ -1126,7 +1168,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_RESCAN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
           const accounts = await deps.pool.scan()
           deps.onPoolChanged?.()
@@ -1141,7 +1183,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_RESET_COOLDOWN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         deps.pool.resetCooldowns()
         json(res, 200, { ok: true })
       },
@@ -1155,7 +1197,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_CHECKIN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
           const body = await readJsonBody(req)
           const accountId = typeof body['accountId'] === 'string' ? body['accountId'] : ''
@@ -1185,7 +1227,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_MODELS_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.saveSelection === undefined) {
           return json(res, 503, { error: 'settings service unavailable; model selection cannot be saved' })
         }
@@ -1210,7 +1252,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_ACCOUNT_DISABLE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.setAccountDisabled === undefined) {
           return json(res, 503, { error: 'settings service unavailable; the account switch cannot be saved' })
         }
@@ -1244,7 +1286,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_ACCOUNT_IGNORE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.setAccountIgnored === undefined) {
           return json(res, 503, { error: 'settings service unavailable; the ignore list cannot be saved' })
         }
@@ -1270,7 +1312,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_ACCOUNT_PREFER_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.setPreferredAccount === undefined) {
           return json(res, 503, { error: 'the preferred account cannot be saved in this build' })
         }
@@ -1302,7 +1344,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_AUTOMATION_RUN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.runAutomation === undefined) {
           return json(res, 503, { error: 'automation is not available in this build' })
         }
@@ -1332,7 +1374,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_CREDIT_RESERVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.setCreditReserve === undefined) {
           return json(res, 503, { error: 'settings service unavailable; the reserve cannot be saved' })
         }
@@ -1366,7 +1408,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_AGGREGATE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.aggregateDocument === undefined) {
           return json(res, 503, { error: 'the aggregate lane is not available in this build' })
         }
@@ -1394,7 +1436,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_AGGREGATE_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.saveAggregate === undefined) {
           return json(res, 503, { error: 'the aggregate lane is not available in this build' })
         }
@@ -1426,7 +1468,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_AGGREGATE_TEST_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.probeAggregate === undefined) {
           return json(res, 503, { error: 'the aggregate lane is not available in this build' })
         }
@@ -1458,7 +1500,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_MODEL_PROBE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.probeModel === undefined) {
           return json(res, 503, { error: 'the connectivity probe is not available in this build' })
         }
@@ -1507,7 +1549,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_CHANNEL_MODELS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.channelModels === undefined) {
           return json(res, 503, { error: 'the login channels are not available in this build' })
         }
@@ -1526,7 +1568,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_AGGREGATE_DISCOVER_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.discoverAggregate === undefined) {
           return json(res, 503, { error: 'the aggregate lane is not available in this build' })
         }
@@ -1543,22 +1585,6 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
     // The login-channel list. GET only, and answered even when the pack failed
     // to mount: an `unavailable` state plus its reason is far more actionable than
     // a 503, because the card can then say what went wrong instead of guessing.
-    const disposeChannels = ctx.webServer.register({
-      kind: 'exact',
-      path: POOL_CHANNELS_PATH,
-      handler: (req: IncomingMessage, res: ServerResponse) => {
-        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
-        if (deps.channelsDocument === undefined) {
-          return json(res, 503, { error: 'the login channels are not available in this build' })
-        }
-        try {
-          json(res, 200, deps.channelsDocument())
-        } catch (error: unknown) {
-          json(res, 500, { error: safeMessage(error) })
-        }
-      },
-    })
     /**
      * The chain list plus the roster its members are drawn from.
      *
@@ -1572,7 +1598,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_COMBOS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.combosDocument === undefined) {
           return json(res, 503, { error: 'the routing chains are not available in this build' })
         }
@@ -1596,7 +1622,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_CREDITS_SPEND_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.creditsSpend === undefined) {
           return json(res, 503, { error: 'credit accounting is not available in this build' })
         }
@@ -1624,7 +1650,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       path: POOL_COMBOS_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.saveCombos === undefined) {
           return json(res, 503, { error: 'the routing chains are not available in this build' })
         }
@@ -1670,7 +1696,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         if (req.method !== 'GET' && req.method !== 'POST') {
           return json(res, 405, { error: 'method not allowed' })
         }
-        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
         if (deps.relayDocument === undefined || deps.saveRelay === undefined) {
           return json(res, 503, { error: 'the LAN relay is not available in this build' })
         }
@@ -1686,7 +1712,37 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
+    /**
+     * Is there a newer build?
+     *
+     * `POST` forces a fresh read — that is the panel's button, and a button that silently
+     * returns a cached answer is indistinguishable from one that did nothing.
+     */
+    const disposeUpdate = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_UPDATE_CHECK_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req)) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          return json(res, 200, await checkForUpdate({ force: req.method === 'POST' }))
+        } catch (error: unknown) {
+          return json(res, 200, {
+            current: 'unknown',
+            newer: false,
+            error: safeMessage(error),
+            checkedAt: new Date().toISOString(),
+          })
+        }
+      },
+    })
+
     return () => {
+      disposeUpdate()
       disposeRelay()
       disposeCombosSave()
       disposeCombos()

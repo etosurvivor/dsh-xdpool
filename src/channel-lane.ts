@@ -146,6 +146,17 @@ export type ChannelLaneEvent =
   | { kind: 'delta'; delta: Record<string, unknown> }
   | { kind: 'usage'; usage: Record<string, unknown> }
   | { kind: 'done'; finishReason: string }
+  /**
+   * The turn ended in a failure the host reported — issue #195.
+   *
+   * Without this, `mapFinishReason` folded `kind:'error'` into `'stop'`, the
+   * gateway answered `finish_reason:"stop"` with empty content, and the host read
+   * that as `EMPTY_RESPONSE` — a *retryable* code. A genuine upstream failure
+   * therefore looked like a flaky model: the client retried until backoff ran
+   * out and the user never saw the reason. `message` carries the host's own text
+   * (the status included) so it can reach the client verbatim.
+   */
+  | { kind: 'failed'; message: string; status: number | undefined }
 
 /** How long a listing is reused before it is asked again. */
 const LISTING_TTL_MS = 60_000
@@ -265,7 +276,9 @@ export function createChannelLane(options: {
   }
 }
 
-/** One OpenAI message, narrowed to the fields this lane forwards. */
+/**
+ * One OpenAI message, narrowed to the fields this lane forwards.
+ */
 interface IncomingMessage {
   role?: unknown
   content?: unknown
@@ -281,6 +294,25 @@ interface HostMessage {
   source: Record<string, string>
   toolCallId?: string
   isError?: boolean
+}
+
+/** The roles the host understands; anything else is a user turn. */
+const KNOWN_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
+
+/**
+ * Normalise one OpenAI role — issue #195, third defect.
+ *
+ * The converters below used exact, case-sensitive comparisons (`role ===
+ * 'assistant'`), so `Assistant` / `ASSISTANT` / `assistant ` fell through to
+ * the catch-all branch and went upstream as USER turns. The reporter's control
+ * experiment read that as "the uppercase spelling works" — it did not; the model
+ * was being told its own history was the user talking, and tool results lost
+ * their pairing. One normalisation here fixes every downstream comparison.
+ */
+export function normalizeRole(value: unknown): string {
+  if (typeof value !== 'string') return 'user'
+  const role = value.trim().toLowerCase()
+  return KNOWN_ROLES.has(role) ? role : 'user'
 }
 
 /**
@@ -300,7 +332,7 @@ async function toHostMessage(
   model: string,
 ): Promise<HostMessage> {
   if (typeof message !== 'object' || message === null) throw new ChannelRequestError('message must be an object')
-  const role = typeof message.role === 'string' ? message.role : ''
+  const role = typeof message.role === 'string' ? message.role.trim().toLowerCase() : ''
   if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(role)) {
     throw new ChannelRequestError(`unsupported message role: ${role || '(missing)'}`)
   }
@@ -365,15 +397,49 @@ async function toHostMessage(
   return { id: randomUUID(), role: 'user', content: blocks, source: { kind: 'user' } }
 }
 
-/** The host's finish reason, in the OpenAI spelling. */
-export function mapFinishReason(reason: unknown): string {
+/**
+ * The host's finish reason, in the OpenAI spelling — or undefined for a failure.
+ *
+ * `undefined` is not "unknown": it means the host ended the turn with an ERROR,
+ * and the caller must answer with an error rather than a completion — issue #195.
+ * This function used to end with `return 'stop'`, which folded `kind:'error'`
+ * into a successful empty answer; the host then reported `EMPTY_RESPONSE` (a
+ * retryable code), retried until backoff ran out, and the user saw "the model
+ * said nothing" instead of the upstream's own message.
+ */
+export function mapFinishReason(reason: unknown): string | undefined {
   const kind = typeof reason === 'object' && reason !== null
     ? (reason as Record<string, unknown>).kind
     : reason
   if (kind === 'toolUse' || kind === 'tool_use' || kind === 'tool-calls') return 'tool_calls'
   if (kind === 'length') return 'length'
   if (kind === 'aborted') return 'abort'
+  if (kind === 'error' || kind === 'failed') return undefined
   return 'stop'
+}
+
+/**
+ * The message and status a host error carries, for the client.
+ *
+ * The host's `finish` reason for a failure is `{ kind: 'error', error?: … }`,
+ * with the detail in one of a few shapes depending on where it was raised
+ * (`LlmError` carries code/status, a raw rejection carries only a message).
+ * Reading it here keeps `toChannelEvent` free of that branching, and it is
+ * deliberately lossless-ish: whatever text the host produced is what the client
+ * gets, because a failure the user cannot read is the bug being fixed.
+ */
+function failureOf(reason: unknown): { message: string; status: number | undefined } {
+  const record = typeof reason === 'object' && reason !== null ? reason as Record<string, unknown> : {}
+  const details = record.failure ?? record.error
+  const inner = typeof details === 'object' && details !== null ? details as Record<string, unknown> : record
+  const message = typeof inner.message === 'string' && inner.message !== ''
+    ? inner.message
+    : typeof record.message === 'string' && record.message !== ''
+      ? record.message
+      : 'the channel reported a failure without a message'
+  const rawStatus = inner.status ?? inner.code ?? record.status
+  const status = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : undefined
+  return { message, status }
 }
 
 /** Fold host chunks into OpenAI delta objects. */
@@ -418,8 +484,12 @@ export function toChannelEvent(chunk: Record<string, unknown>, toolIndex = 0): C
         ...(reasoning > 0 ? { completion_tokens_details: { reasoning_tokens: reasoning } } : {}),
       } }
     }
-    case 'finish':
-      return { kind: 'done', finishReason: mapFinishReason(chunk.reason) }
+    case 'finish': {
+      const finishReason = mapFinishReason(chunk.reason)
+      // A failure is not a completion: `undefined` hands it to the caller as one.
+      if (finishReason === undefined) return { kind: 'failed', ...failureOf(chunk.reason) }
+      return { kind: 'done', finishReason }
+    }
     default:
       // block-start / block-end have no OpenAI equivalent and carry nothing the
       // deltas above do not already express.
@@ -480,10 +550,6 @@ async function* runTurn(input: {
   // stable OpenAI indexes so parallel fragments are never merged together.
   const toolIndexes = new Map<number | string, number>()
   for await (const chunk of llm.stream(options)) {
-    if (chunk.type === 'finish' && typeof chunk.reason === 'object' && chunk.reason !== null && (chunk.reason as { kind?: unknown }).kind === 'error') {
-      const failure = (chunk.reason as { failure?: { message?: unknown } }).failure
-      throw new Error(typeof failure?.message === 'string' ? failure.message : `channel ${channel} model request failed`)
-    }
     let toolIndex = 0
     if (chunk.type === 'tool-call-delta') {
       const key = typeof chunk.index === 'number' ? chunk.index : String(chunk.id ?? '')

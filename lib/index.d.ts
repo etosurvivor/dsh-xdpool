@@ -921,7 +921,16 @@ export declare const WORKBUDDY_AUTH_FILE_ENV = "WORKBUDDY_AUTH_FILE";
  */
 interface WorkBuddySkippedFile {
   path: string;
-  reason: 'encrypted' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-rotated` is separated from `encrypted` on purpose (#178).
+   *
+   * Both mean "this file is sealed and we cannot open it", but the FIX differs: an
+   * `encrypted` file opens once the desktop app has run and handed over its key, while a
+   * file sealed under a keyId no installed build produces will NEVER open that way — the
+   * vendor rotated the at-rest key and the old envelope is orphaned. Reporting both as
+   * 「启动一次 WorkBuddy」 sent the user to do something that could not work.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
 }
 interface WorkBuddyCredential {
   accessToken: string;
@@ -1775,6 +1784,7 @@ export declare const POOL_MODELS_SAVE_PATH = "/plugins/dsh-xdpool/models/save";
 export declare const POOL_ACCOUNT_IGNORE_PATH = "/plugins/dsh-xdpool/accounts/ignored";
 /** Run one automation job immediately, so the card can verify it on demand. */
 export declare const POOL_AUTOMATION_RUN_PATH = "/plugins/dsh-xdpool/automation/run";
+/** Install the newest build. The host applies it on the next start. */
 /** Set or clear one account's reserved-credit floor. */
 export declare const POOL_CREDIT_RESERVE_PATH = "/plugins/dsh-xdpool/accounts/credit-reserve";
 /**
@@ -1918,6 +1928,19 @@ interface PoolWebAggregateProvider {
    * vocabulary so both kinds of card present one idea one way.
    */
   distribution?: string;
+  /**
+   * 注册表里写明的模型信息（显示名 / 识图 / 推理），按模型 id 索引。
+   *
+   * 只含注册表声明过的模型；「发现模型」拉回来的 id 不在这里，卡片对它们只显示 id。
+   * 聚合页的模型行和「选择模型」浮层用它显示模型名和标签。
+   */
+  modelMeta?: Readonly<Record<string, PoolWebAggregateModelMeta>>;
+}
+/** 一个注册表模型的显示信息。字段缺省表示注册表没写。 */
+interface PoolWebAggregateModelMeta {
+  name: string;
+  vision?: boolean;
+  reasoning?: boolean;
 }
 /** The document {@link POOL_AGGREGATE_PATH} answers with. */
 interface PoolWebAggregateStatus {
@@ -1978,6 +2001,8 @@ interface PoolWebChannel {
    * the user reads the message.
    */
   smsHint?: boolean;
+  /** A sentence shown beside the button, for a login that needs explaining. */
+  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'magicrew' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw';
   /**
    * What the pack can report about this vendor's credits, when it can report
    * something at all.
@@ -2090,6 +2115,8 @@ interface PoolWebRelayPatch {
    * leaves the gateway open.
    */
   models?: string[];
+  /** 模型共享方式：'pool' 按账号池启用列表，'custom' 只放行 models。 */
+  modelsMode?: 'pool' | 'custom';
 }
 /**
  * What {@link POOL_RELAY_PATH} answers with.
@@ -2116,6 +2143,21 @@ interface PoolWebRelayStatus {
   key: string;
   /** Why nothing is bound; '' when there is nothing to explain. */
   error: string;
+  /** 当前的模型共享方式；旧后端不返回这个字段。 */
+  modelsMode?: 'pool' | 'custom';
+  /**
+   * 网关转发了什么。
+   *
+   * 只统计真正转发出去的请求：被拒的（没开、密钥不对、路径不认）不计入。
+   * 这是这个进程自己的记账，重启归零 —— 界面上要写清，不然会被当成历史总量。
+   */
+  stats?: {
+    requests: number;
+    failed: number;
+    avgLatencyMs?: number;
+    inputTokens: number;
+    outputTokens: number;
+  } | undefined;
   /**
    * Every model the gateway could serve, with the name a human reads.
    *
@@ -2452,7 +2494,12 @@ interface PoolWebStatus {
 interface PoolWebSkippedFile {
   /** Basename only; the full path lives in the desktop app's auth directory. */
   file: string;
-  reason: 'encrypted' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-rotated` means the file is sealed under a key id no installed build produces
+   * (#178) — the vendor rotated the at-rest key. Starting the desktop app cannot fix it,
+   * which is why it is not folded into `encrypted`.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
 }
 /** How a region's model list was obtained. */
 type PoolWebCatalogSource = 'live' | 'fallback';
@@ -2988,6 +3035,12 @@ interface RelaySetting {
    * an id — including the login channels, whose quota is this account's.
    */
   models?: string[];
+  /**
+   * 模型共享方式。'pool' = 按账号池启用列表（models 保留但不生效）；
+   * 'custom' = 只放行 models。旧配置没有这个字段时按 models 是否存在推断，
+   * 这样升级前存过列表的网关行为不变。
+   */
+  modelsMode?: 'pool' | 'custom';
 }
 /**
  * Per-call usage accounting for the chat path.
@@ -3322,6 +3375,21 @@ type ChannelLaneEvent = {
 } | {
   kind: 'done';
   finishReason: string;
+} |
+/**
+ * The turn ended in a failure the host reported — issue #195.
+ *
+ * Without this, `mapFinishReason` folded `kind:'error'` into `'stop'`, the
+ * gateway answered `finish_reason:"stop"` with empty content, and the host read
+ * that as `EMPTY_RESPONSE` — a *retryable* code. A genuine upstream failure
+ * therefore looked like a flaky model: the client retried until backoff ran
+ * out and the user never saw the reason. `message` carries the host's own text
+ * (the status included) so it can reach the client verbatim.
+ */
+{
+  kind: 'failed';
+  message: string;
+  status: number | undefined;
 };
 interface ChannelLane {
   invalidate: (channel: string) => void;
@@ -3462,6 +3530,18 @@ interface WorkBuddyShimOptions {
    * threading an argument nobody reads.
    */
   usageRecorder?: UsageRecorder;
+  /**
+   * The scan-login channel rows, for chain members that name one — issue #177.
+   *
+   * A chain may mix pool models, aggregate models and channel models. Without this the channel
+   * half resolved to undefined and was silently dropped, so a chain of only channel members
+   * reached the executor with zero members and answered `combo_missing` — while the routing page
+   * showed the same chain as valid.
+   *
+   * Injected rather than imported: the lane is async and owns its own 60s cache, and this shim
+   * must not build one.
+   */
+  hostRows?: () => Promise<readonly HostModelRow[]>;
   /**
    * The second lane: providers the user holds a key for.
    *
@@ -4568,6 +4648,18 @@ interface PoolStatusRouteOptions {
    */
   channelsDocument?: () => PoolWebChannelsStatus;
   /**
+   * How each channel picks its account, and the pool-wide default.
+   *
+   * Read from the plugin's own file rather than the host's settings document: the host's write
+   * path for a plugin section accepts only its own toggle, so the per-channel overrides live where
+   * this plugin already keeps state.
+   */
+  channelUsage?: () => {
+    pool: string;
+    channels: Record<string, string>;
+  };
+  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<void>;
+  /**
    * The chains plus the roster their members are drawn from, built host-side.
    *
    * One dep because the two halves are the same question asked twice — "what can
@@ -4679,6 +4771,13 @@ export interface Config {
    */
   distribution?: 'priority' | 'round-robin' | 'balanced' | 'sticky' | 'expiry';
   /**
+   * Per-channel usage order, overriding `distribution` for that channel alone.
+   *
+   * A channel with no entry follows `distribution`, so an install that never opened the channel
+   * page behaves exactly as before.
+   */
+  channelDistribution?: Readonly<Record<string, 'priority' | 'round-robin' | 'balanced' | 'sticky' | 'expiry'>>;
+  /**
    * Account ids switched off on the card. A disabled account is never picked
    * to serve a request, but it stays in the pool and on the card so it can be
    * switched back on. Ids are the pool's stable per-credential keys, which
@@ -4739,6 +4838,21 @@ export interface Config {
    * (the aggregate switch does not govern it — it is not an aggregate provider).
    */
   freeLane?: boolean;
+  /**
+   * Doubao model ids the user switched OFF on the card — issue #196.
+   *
+   * A DISABLE list, not an allow list, and the direction is the fix. The card
+   * keeps its ticks in the browser's localStorage, which this process cannot
+   * read, so `DoubaoHostAdapter.listModels` published the whole live roster
+   * while the card showed "4/16". The card mirrors the result here.
+   *
+   * An empty list means "nothing switched off" — which is also what every
+   * install starts as, because a settings array nobody has written yet reads as
+   * `[]`. Storing the complement instead would make a fresh install publish an
+   * empty group until the card was opened once: exactly the trap #122 documented
+   * for `enabledModelIds`, and it is avoided by keeping the polarity.
+   */
+  doubaoDisabledModels?: string[];
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {

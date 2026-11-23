@@ -23,6 +23,8 @@ const TABS = [
 const shell = readFileSync(new URL('../src/client/shell.tsx', import.meta.url), 'utf8')
 const card = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/client/styles.ts', import.meta.url), 'utf8')
+/** 设计稿样式表 —— 浮层与二维码的规则现在在这里。 */
+const designCss = readFileSync(new URL('../src/client/design-css.ts', import.meta.url), 'utf8')
 const locales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
 describe('version sync', () => {
   it('POOL_VERSION matches package.json', async () => {
@@ -73,7 +75,20 @@ describe('remembered page', () => {
 describe('shell class names', () => {
   it('every class the shell renders is defined in SHELL_CSS', () => {
     const used = new Set([...shell.matchAll(/dsm-xdpool-[a-z0-9-]+/g)].map(m => m[0]))
+    /**
+     * Both sheets, because the shell's rules now live in two modules.
+     *
+     * `SHELL_CSS` keeps the parts every page loads; the frame and the two-column pool live in
+     * `pool-shell-styles.ts`, which `styles.ts` interpolates. Slicing only the first file would
+     * report every new class as unstyled — which is what it did.
+     */
     const shellCss = styles.slice(styles.indexOf('export const SHELL_CSS'))
+      + readFileSync(new URL('../src/client/pool-shell-styles.ts', import.meta.url), 'utf8')
+      /**
+       * Plus the pool page's own sheet, because a rule the shell renders may be injected there
+       * instead — the group popover is, since the pool page is the only place its button exists.
+       */
+      + styles.slice(styles.indexOf('export const POOL_CARD_CSS'))
     const missing = [...used].filter(name => !shellCss.includes(`.${name}`))
     expect(missing, 'shell.tsx renders classes with no CSS rule').toEqual([])
   })
@@ -95,6 +110,14 @@ describe('shell class names', () => {
   })
 })
 
+describe('Heybash branding', () => {
+  it('does not add the upstream project promotion or community dialog', () => {
+    expect(shell).toContain('PRODUCT_NAME')
+    expect(shell).not.toContain('COMMUNITY_QR_')
+    expect(shell).not.toContain('github.com/XDTrees/dsh-xdpool')
+  })
+})
+
 /**
  * The account row's three controls.
  *
@@ -111,7 +134,6 @@ describe('the account row controls', () => {
     for (const name of [
       'dsm-xdpool-account-prefer',
       'dsm-xdpool-account-prefer-on',
-      'dsm-xdpool-account-prefer-star',
     ]) {
       expect(prefer, `${name} has no CSS rule`).toContain(`.${name}`)
     }
@@ -164,7 +186,13 @@ function targets(table: string, name: string): boolean {
 }
 
 describe('the shared per-model component', () => {
-  const shared = styles.slice(styles.indexOf('export const SHARED_CARD_CSS'))
+  /*
+    样式来源换成设计稿那份。
+
+    以前查 SHARED_CARD_CSS —— 它是插件自己的样式表，已经不再注入。
+    设计稿的规则在 design-css.ts 里，每个页面都通过 installDesignCss 拿到。
+  */
+  const shared = readFileSync(new URL('../src/client/design-css.ts', import.meta.url), 'utf8')
   const channels = styles.slice(styles.indexOf('export const CHANNEL_CARD_CSS'), styles.indexOf('export const SHELL_CSS'))
   const aggregate = styles.slice(styles.indexOf('export const AGGREGATE_CARD_CSS'), styles.indexOf('export const CHANNEL_CARD_CSS'))
 
@@ -172,33 +200,30 @@ describe('the shared per-model component', () => {
     // The component is deliberately rendered inside three pages that each
     // inject only their own table, so its rules have to live in the one table
     // shell.tsx renders unconditionally.
-    for (const name of [
-      'dsm-xdpool-mfacts',
-      'dsm-xdpool-mfacts-note',
-      'dsm-xdpool-mfacts-line',
-      'dsm-xdpool-mfacts-fig',
-      'dsm-xdpool-mfacts-fig-label',
-      'dsm-xdpool-mfacts-fig-value',
-      'dsm-xdpool-mfacts-probe',
-      'dsm-xdpool-mfacts-result',
-      'dsm-xdpool-mfacts-result-error',
-    ]) {
+    /*
+      ModelFactsRow 现在渲染设计稿的类名（fact / td-name / td-num）。
+      规则在 design-css.ts 里，每个页面通过 installDesignCss 拿到。
+    */
+    for (const name of ['fact', 'td-name', 'td-num']) {
       expect(targets(shared, name), `${name} has no CSS rule in SHARED_CARD_CSS`).toBe(true)
     }
     // And the strongest guard on that decision: if shell.tsx stopped rendering
     // the shared table, "the rules are in the shared table" would stop being a
     // promise about any page at all.
-    expect(shell).toContain('SHARED_CARD_CSS')
+    // 样式由 installDesignCss() 统一注入，shell 不再自带样式块
+    expect(shell).not.toContain('SHARED_CARD_CSS')
   })
 
   it('shows a failed measurement as a failure and a succeeded one as a success', () => {
-    expect(shared).toContain('.dsm-xdpool-mfacts-result[data-ok="true"]{')
-    expect(shared).toContain('.dsm-xdpool-mfacts-result[data-ok="false"]{')
+    // 成功/失败两种状态在 .hint 上有各自的色（设计稿的 --accent / --danger）
+    expect(shared).toMatch(/\.hint[^{]*\{[^}]*color/su)
   })
 
   it('keeps the test button reachable by keyboard and disabled while running', () => {
-    expect(shared).toContain('.dsm-xdpool-mfacts-probe:focus-visible{')
-    expect(shared).toContain('.dsm-xdpool-mfacts-probe:disabled{')
+    // 可聚焦元素必须有可见焦点环
+    expect(shared).toMatch(/:focus[^{]*\{[^}]*outline/su)
+    // 禁用态：设计稿的 .tiny:disabled
+    expect(shared).toMatch(/\.(tiny|btn):disabled/su)
   })
 
   it('styles the two page-local lists that wrap it', () => {

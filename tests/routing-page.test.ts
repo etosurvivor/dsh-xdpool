@@ -196,7 +196,7 @@ describe('the roster offered to the editor cannot contradict the server', () => 
       规则在 design-css.ts 里 —— 查那一份，不再拼 dsm-xdpool- 前缀。
     */
     const design = read('../src/client/design-css.ts')
-    const shared = read('../src/client/styles.ts')
+    const shared = read('../src/client/styles.ts') + read('../src/client/themed-controls.css.ts')
     for (const name of used) {
       // dsm-btn 这类是插件自带的共享按钮，规则在 styles.ts 里
       const haystack = name.startsWith('dsm-') ? shared : design

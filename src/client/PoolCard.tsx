@@ -68,6 +68,7 @@ import type { UsageSummary } from '../stats.ts'
 import { ChannelRail, ChannelRailHead, type RailEntry } from './AccountPoolShell.tsx'
 import { ChannelPoolSection } from './ChannelPoolSection.tsx'
 import { POOL_CARD_CSS } from './styles.ts'
+import { THEMED_CONTROLS_CSS } from './themed-controls.css.ts'
 // 豆包接入暂停，恢复时一并取消卡片引用的注释。
 // import { DoubaoWorkCard } from './DoubaoWorkCard.tsx'
 import { BackupPanel } from './BackupPanel.tsx'
@@ -2098,7 +2099,10 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       accountCount: accounts.length,
       enabledCount: accounts.filter(account => !account.disabled).length,
       ...(balances.length === 0 ? {} : { credits: balances.reduce((sum, value) => sum + value, 0) }),
-      render: () => <><style>{POOL_CARD_CSS}</style>{renderRegion(region)}</>,
+      render: () => <div className="dsm-xdpool-themed-controls dsm-xdpool-workbuddy-detail">
+        <style>{POOL_CARD_CSS + THEMED_CONTROLS_CSS}</style>
+        {renderRegion(region)}
+      </div>,
     }] as const
   }))
 
@@ -2272,20 +2276,20 @@ function AccountBlock({
   // A rejected sign-in outranks "cooling": a cooldown lifts on its own, this
   // one needs the user to sign in again, so it is the more useful thing to say.
   const tag = isDead
-    ? { text: t?.('row.credentialDeadTag') ?? 'Sign-in rejected', cls: 'pill' }
+    ? { text: t?.('row.credentialDeadTag') ?? 'Sign-in rejected', cls: 'dsm-xdpool-account-tag dsm-xdpool-account-tag-dead' }
     : isCooling
-      ? { text: t?.('row.cooling') ?? 'Cooling', cls: 'pill' }
+      ? { text: t?.('row.cooling') ?? 'Cooling', cls: 'dsm-xdpool-account-tag dsm-xdpool-account-tag-cooling' }
       : null
   return (
-    <div className={isDisabled ? 'is-off' : 'ch'}
+    <div className={isDisabled ? 'dsm-xdpool-account dsm-xdpool-account-off' : 'dsm-xdpool-account'}
          data-serving={serving === true ? 'true' : undefined}
     >
-      <div className="ch-head">
-        <span className="ch-title">{account.label}</span>
+      <div className="dsm-xdpool-account-head">
+        <span className="dsm-xdpool-account-label">{account.label}</span>
         {serving === true
-          ? <span className="acct-head">
-              <span className="acct-dot" />
-              <span className="acct-name">
+          ? <span className="dsm-xdpool-current">
+              <span className="dsm-xdpool-current-dot" />
+              <span className="dsm-xdpool-current-label">
                 {t?.('row.currentAccount') ?? 'In use now'}
               </span>
             </span>
@@ -2300,8 +2304,8 @@ function AccountBlock({
         <button
           type="button"
           className={isPreferred
-            ? 'is-on'
-            : 'tiny'}
+            ? 'dsm-xdpool-account-prefer dsm-xdpool-account-prefer-on'
+            : 'dsm-xdpool-account-prefer'}
           aria-pressed={isPreferred}
           title={isPreferred
             ? (t?.('row.accountPreferClearHint') ?? 'Stop preferring this account; the distribution strategy decides again')
@@ -2309,7 +2313,7 @@ function AccountBlock({
           disabled={accountBusyId === account.id || accountBusyId === 'none'}
           onClick={() => { onPreferAccount(isPreferred ? null : account.id) }}
         >
-          <span className="tiny" aria-hidden="true">★</span>
+          <span className="dsm-xdpool-account-prefer-star" aria-hidden="true">★</span>
           {isPreferred ? (t?.('row.accountPreferOn') ?? 'Preferred') : (t?.('row.accountPrefer') ?? 'Prefer')}
         </button>
         <button
@@ -2317,13 +2321,13 @@ function AccountBlock({
           role="switch"
           aria-checked={!isDisabled}
           className={isDisabled
-            ? 'sw'
-            : 'is-on'}
+            ? 'dsm-xdpool-account-toggle'
+            : 'dsm-xdpool-account-toggle dsm-xdpool-account-toggle-on'}
           title={t?.('row.accountToggleHint') ?? 'Enable this account (uncheck to keep it out of the pool)'}
           disabled={accountBusyId === account.id}
           onClick={() => { onToggleDisabled(account.id, !isDisabled) }}
         >
-          <span className="acct-dot" />
+          <span className="dsm-xdpool-account-toggle-dot" />
           {isDisabled ? (t?.('row.accountOff') ?? 'Disabled') : (t?.('row.accountInRotation') ?? 'Enabled')}
         </button>
         {/* Throwing the account away for good. Deliberately a separate, plainly
@@ -2333,7 +2337,7 @@ function AccountBlock({
             user permanently drops an account by accident. */}
         <button
           type="button"
-          className="ch-count"
+          className="dsm-xdpool-account-ignore"
           title={t?.('row.accountIgnoreHint') ?? 'Remove this account from the pool for good'}
           disabled={accountBusyId === account.id}
           onClick={() => { onIgnoreAccount(account.id) }}
@@ -2341,16 +2345,16 @@ function AccountBlock({
           {t?.('row.accountIgnore') ?? 'Remove'}
         </button>
       </div>
-      <div className="ch-titles">
-        <div className="ch-titles">
+      <div className="dsm-xdpool-account-body">
+        <div className="dsm-xdpool-account-copy">
           {account.expiresAt !== undefined
-            ? <span className="ch-org">
+            ? <span className="dsm-xdpool-account-meta">
                 {t?.('row.tokenExpiry', { time: formatDateTime(account.expiresAt) })
                   ?? `token ${formatDateTime(account.expiresAt)}`}
               </span>
             : null}
           {isCooling && cooldownUntil !== undefined && !Number.isNaN(cooldownUntil)
-            ? <span className="ch-org">
+            ? <span className="dsm-xdpool-account-meta">
                 {t?.('row.cooldownUntil', { time: formatTime(cooldownUntil) }) ?? `until ${formatTime(cooldownUntil)}`}
                 {' · '}
                 {t?.('row.cooldownHits', { hits: account.rateLimitHits ?? 0 })
@@ -2358,12 +2362,12 @@ function AccountBlock({
               </span>
             : null}
           {isDead
-            ? <span className="ch-org">
+            ? <span className="dsm-xdpool-account-meta dsm-xdpool-account-meta-dead">
                 {t?.('row.credentialDeadHint') ?? 'Sign in again in the WorkBuddy desktop app to restore it'}
               </span>
             : null}
           {modelCooldowns.length > 0
-            ? <div className="ch-note">
+            ? <div className="dsm-xdpool-account-modelcool">
                 {modelCooldowns.map(mc => {
                   // Each row of a product line is rate-limited on its own, so a
                   // cooling free row usually has a paid twin that still serves.
@@ -2373,11 +2377,11 @@ function AccountBlock({
                     ? undefined
                     : paidAlternativeFor(coolingModel, models)
                   return (
-                    <span key={mc.modelId} className="badge">
+                    <span key={mc.modelId} className="dsm-xdpool-account-modelcool-chip">
                       {t?.('row.modelCooling', { model: mc.modelId, time: formatDateTime(mc.until) })
                         ?? `${mc.modelId} cooling to ${formatDateTime(mc.until)}`}
                       {twin === undefined ? null
-                        : <span className="badge" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
+                        : <span className="dsm-xdpool-account-modelcool-twin" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
                             {t?.('row.rateLimitedPaidTwin', { id: twin.id, rate: twin.multiplier.toFixed(2) })
                               ?? `→ ${twin.id} (${twin.multiplier.toFixed(2)}x) still works`}
                           </span>}
@@ -2407,37 +2411,37 @@ function AccountBlock({
             row of zeroes that reads like a failure. */}
         {account.automationToday === undefined
           ? null
-          : <div className="fact">
-              <span className="td-name">
+          : <div className="dsm-xdpool-earned">
+              <span className="dsm-xdpool-earned-label">
                 {t?.('row.autoEarned') ?? 'Automation today'}
               </span>
-              <span className="facts">
+              <span className="dsm-xdpool-earned-list">
                 {account.automationToday.credit > 0
-                  ? <span className="fact">
+                  ? <span className="dsm-xdpool-earned-row">
                       {t?.('row.autoFromTasks', { credit: account.automationToday.credit, energy: account.automationToday.energy, count: account.automationToday.claimed })
                         ?? `Tasks +${account.automationToday.credit}`}
                     </span>
                   : null}
                 {account.automationToday.checkinCredit > 0
-                  ? <span className="fact">
+                  ? <span className="dsm-xdpool-earned-row">
                       {t?.('row.autoFromCheckin', { credit: account.automationToday.checkinCredit })
                         ?? `Check-in +${account.automationToday.checkinCredit}`}
                     </span>
                   : null}
                 {account.automationToday.bonusCredit > 0
-                  ? <span className="fact">
+                  ? <span className="dsm-xdpool-earned-row">
                       {t?.('row.autoFromBonus', { credit: account.automationToday.bonusCredit })
                         ?? `Streak +${account.automationToday.bonusCredit}`}
                     </span>
                   : null}
                 {account.automationToday.travelCredit > 0
-                  ? <span className="fact">
+                  ? <span className="dsm-xdpool-earned-row">
                       {t?.('row.autoFromTravel', { credit: account.automationToday.travelCredit })
                         ?? `Buddy +${account.automationToday.travelCredit}`}
                     </span>
                   : null}
                 {account.automationToday.compensationCredit > 0
-                  ? <span className="fact">
+                  ? <span className="dsm-xdpool-earned-row">
                       {t?.('row.autoFromCompensation', { credit: account.automationToday.compensationCredit })
                         ?? `Compensation +${account.automationToday.compensationCredit}`}
                     </span>
@@ -2524,8 +2528,8 @@ function CreditReserveRow({
     }
   }
   return (
-    <div className="row">
-      <span className="field">
+    <div className="dsm-xdpool-reserve">
+      <span className="dsm-xdpool-reserve-label">
         {t?.('row.reserveTitle') ?? 'Keep at least'}
       </span>
       <input
@@ -2534,7 +2538,7 @@ function CreditReserveRow({
         step={1}
         value={draft}
         disabled={busy}
-        className="input"
+        className="dsm-xdpool-reserve-input"
         aria-label={t?.('row.reserveTitle') ?? 'Keep at least'}
         onChange={(event) => {
           setDraft(event.target.value)
@@ -2544,12 +2548,12 @@ function CreditReserveRow({
           if (event.key === 'Enter') void commit()
         }}
       />
-      <span className="kpi-u">
+      <span className="dsm-xdpool-reserve-unit">
         {t?.('row.reserveUnit') ?? 'credits'}
       </span>
       <button
         type="button"
-        className="tiny"
+        className="dsm-xdpool-reserve-save"
         disabled={busy || !dirty}
         onClick={() => { void commit() }}
       >
@@ -2558,19 +2562,19 @@ function CreditReserveRow({
           : (t?.('row.reserveSave') ?? 'Save')}
       </button>
       {note === 'saved'
-        ? <span className="hint">
+        ? <span className="dsm-xdpool-reserve-note dsm-xdpool-reserve-note-ok">
             {next > 0
               ? (t?.('row.reserveSaved', { credits: next }) ?? `Keeping ${next} credits`)
               : (t?.('row.reserveCleared') ?? 'Reserve cleared')}
           </span>
         : null}
       {note === 'failed'
-        ? <span className="hint">
+        ? <span className="dsm-xdpool-reserve-note dsm-xdpool-reserve-note-bad">
             {t?.('row.reserveFailed') ?? 'Not saved — try again'}
           </span>
         : null}
       {account.reserved === true
-        ? <span className="pill">
+        ? <span className="dsm-xdpool-reserve-badge">
             {t?.('row.reserveHolding') ?? 'Reserved: skipped'}
           </span>
         : null}
@@ -2610,41 +2614,41 @@ function AccountStats({
      * the balance, the action and the breakdown in reading order at any width,
      * and stops a routine balance from being set in 28px type.
      */
-    <div className="kpis">
-      <span className="sec kpi-v">
-        <span className="sec-title">
+    <div className="dsm-xdpool-stats">
+      <span className="dsm-xdpool-panel dsm-xdpool-panel-total">
+        <span className="dsm-xdpool-panel-title">
           {t?.('row.creditsTotal') ?? 'Total'}
         </span>
-        <span className="kpi-v">
+        <span className="dsm-xdpool-total-value">
           {formatNumber(credits?.total)}
         </span>
       </span>
       {hasCheckin
-        ? <div className="sec">
+        ? <div className="dsm-xdpool-checkin">
             {account.checkinError !== undefined
               /* Folded to a marker with the full text in the tooltip. A gateway
                  rejection is a whole paragraph; printed inline it buries the
                  figures it belongs to. */
-              ? <span className="hint" title={account.checkinError}>
+              ? <span className="dsm-xdpool-checkin-error" title={account.checkinError}>
                   {t?.('row.checkinUnavailable') ?? 'check-in unavailable'}
                 </span>
               : checkin === undefined
                 ? null
                 : <>
-                    <div className="hint">
-                      <span className="pill">
+                    <div className="dsm-xdpool-checkin-meta">
+                      <span className="dsm-xdpool-checkin-streak">
                         {t?.('row.checkinStreak', { days: checkin.streakDays })
                           ?? `${checkin.streakDays}-day streak`}
                       </span>
                       {checkin.dailyCredit > 0
-                        ? <span className="fact">
+                        ? <span className="dsm-xdpool-checkin-daily">
                             {t?.('row.checkinDaily', { credit: formatNumber(checkin.dailyCredit) })
                               ?? `+${formatNumber(checkin.dailyCredit)}/day`}
                           </span>
                         : null}
                     </div>
                     {checkin.isStreakDay && checkin.streakBonusCredit > 0
-                      ? <span className="fact">
+                      ? <span className="dsm-xdpool-checkin-bonus">
                           {t?.('row.checkinStreakBonus', {
                             days: formatNumber(checkin.nextStreakDay),
                             credit: formatNumber(checkin.streakBonusCredit),
@@ -2653,7 +2657,7 @@ function AccountStats({
                       : null}
                     <button
                       type="button"
-                      className="tiny"
+                      className="dsm-xdpool-checkin-btn"
                       disabled={!checkin.active || checkin.todayCheckedIn || checkinBusy}
                       onClick={() => { onClaim(account.id) }}
                     >
@@ -2669,14 +2673,14 @@ function AccountStats({
           </div>
         : null}
       {hasCredits
-        ? <ul className="facts sec">
+        ? <ul className="dsm-xdpool-panel-packages dsm-xdpool-packages">
             {account.creditsError !== undefined
               // The upstream error is a full English paragraph (it explains HOW
               // to recover). Printed inline it would blow the line up to several
               // lines, so it becomes a short marker with the text in the tooltip.
               ? <li>
                   <span
-                    className={`hint${account.credentialDead === true ? ' is-bad' : ''}`}
+                    className={`dsm-xdpool-panel-error${account.credentialDead === true ? ' dsm-xdpool-panel-error-dead' : ''}`}
                     title={account.creditsError}
                   >
                     {account.credentialDead === true
@@ -2685,7 +2689,7 @@ function AccountStats({
                   </span>
                 </li>
               : packages.length === 0
-                ? <li className="hint">–</li>
+                ? <li className="dsm-xdpool-panel-empty">–</li>
                 : packages.map((pack, index) => {
                   const expiry = formatExpiry(pack.expiresAtMs)
                   const refresh = formatExpiry(pack.cycleRefreshMs)
@@ -2698,14 +2702,14 @@ function AccountStats({
                     : (expiry === '' ? null : (t?.('row.creditsExpiresAt', { time: expiry }) ?? `Expires ${expiry}`))
                   return (
                     <li key={`${pack.packageName}-${String(index)}`}>
-                      <span className="td-name">{pack.packageName}</span>
-                      <span className="td-num">
+                      <span className="dsm-xdpool-packages-name">{pack.packageName}</span>
+                      <span className="dsm-xdpool-packages-value">
                         {t?.('row.creditsPackage', { remain: formatNumber(pack.remain), size: formatNumber(pack.size) })
                           ?? `${formatNumber(pack.remain)} / ${formatNumber(pack.size)}`}
                       </span>
                       {when === null ? null
                         : <span
-                            className={`hint${soon ? ' hint' : ''}`}
+                            className={`dsm-xdpool-packages-when${soon ? ' dsm-xdpool-packages-when-soon' : ''}`}
                             title={t?.('row.creditsExpiresSoonTitle') ?? 'Expiring within 3 days'}
                           >
                             {when}
@@ -2714,7 +2718,7 @@ function AccountStats({
                   )
                 })}
             {credits?.expiringSoon !== undefined && credits.expiringSoon > 0
-              ? <li className="hint">
+              ? <li className="dsm-xdpool-packages-when">
                   {t?.('row.creditsSoon') ?? 'Expiring in 3 days'}
                   {' '}
                   {formatNumber(credits.expiringSoon)}
@@ -2843,32 +2847,32 @@ function ModelRow({
    */
   const probeProvider = XDPOOL_REGION_PROVIDER[region]
   return (
-    <div className={`model${draft.enabled ? '' : ' is-off'}`}>
-      <div className="model-top">
-        <label className="sw">
+    <div className={`dsm-xdpool-model${draft.enabled ? '' : ' dsm-xdpool-model-off'}`}>
+      <div className="dsm-xdpool-model-head">
+        <label className="dsm-xdpool-model-check">
           <input
             type="checkbox"
             checked={draft.enabled}
             disabled={!editable}
             onChange={() => { onToggle(model.id) }}
           />
-          <span className="model-main">
-            <span className="model-name">
+          <span className="dsm-xdpool-model-copy">
+            <span className="dsm-xdpool-model-name">
               <span>{model.name}</span>
               {/* A zero multiplier IS the upstream's way of saying "free"
                   (`credits: "x0.00"`), so printing "x0.00 积分" next to a
                   model that costs nothing is worse than printing nothing.
                   The badge below already carries the free/free-tier label. */}
               {model.multiplier === undefined || model.multiplier === 0 ? null
-                : <span className="model-mult">
+                : <span className="dsm-xdpool-model-name-rate">
                     {t?.('row.rate', { rate: model.multiplier.toFixed(2) }) ?? `${model.multiplier.toFixed(2)}x`}
                   </span>}
             </span>
-            <span className="mono">{model.id}</span>
+            <span className="dsm-xdpool-model-id">{model.id}</span>
           </span>
         </label>
-        <div className="model-side">
-          <label className="badge" title={t?.('row.modelImage') ?? 'Image input'}>
+        <div className="dsm-xdpool-model-controls">
+          <label className="dsm-xdpool-model-image" title={t?.('row.modelImage') ?? 'Image input'}>
             <input
               type="checkbox"
               checked={draft.images}
@@ -2878,7 +2882,7 @@ function ModelRow({
             <span>{t?.('row.modelImage') ?? 'Image'}</span>
           </label>
           {capped
-            ? <fieldset className="badge" aria-label={t?.('row.modelContextBudget') ?? 'Context'}>
+            ? <fieldset className="dsm-xdpool-model-budget" aria-label={t?.('row.modelContextBudget') ?? 'Context'}>
                 <label>
                   <input
                     type="radio"
@@ -2903,24 +2907,24 @@ function ModelRow({
             : null}
         </div>
       </div>
-      <div className="model-sub">
+      <div className="dsm-xdpool-model-meta">
         {tagText === null ? null
-          : <span className="badge">{tagText}</span>}
+          : <span className="dsm-xdpool-model-meta-tag">{tagText}</span>}
         {laterHint === null ? null
-          : <span className="badge">{laterHint}</span>}
+          : <span className="dsm-xdpool-model-meta-later">{laterHint}</span>}
         {promoUntil === null ? null
-          : <span className="badge">{promoUntil}</span>}
+          : <span className="dsm-xdpool-model-meta-promo">{promoUntil}</span>}
         {paidTwin === undefined ? null
-          : <span className="badge" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
+          : <span className="dsm-xdpool-model-meta-twin" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
               {t?.('row.paidTwin', { id: paidTwin.id, rate: paidTwin.multiplier.toFixed(2) })
                 ?? `paid twin ${paidTwin.id} (${paidTwin.multiplier.toFixed(2)}x)`}
             </span>}
-        <span className="badge">
+        <span className="dsm-xdpool-model-cap">
           {t?.('row.modelOutput', { size: formatCapacity(model.maxOutputTokens) })
             ?? `out ${formatCapacity(model.maxOutputTokens)}`}
         </span>
         {model.supportedEfforts === undefined || model.supportedEfforts.length === 0 ? null
-          : <span className="badge">
+          : <span className="dsm-xdpool-model-cap">
               {t?.('row.modelReasoning', { efforts: model.supportedEfforts.join(' / ') })
                 ?? model.supportedEfforts.join(' / ')}
             </span>}

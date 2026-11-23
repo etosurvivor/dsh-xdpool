@@ -983,7 +983,6 @@ export const ROUTING_CARD_CSS = `
 /* The page root. It had no rule while the three sibling pages all declared one,
    so the routing page's cards sat flush against the hero with no gap. */
 .dsm-xdpool-rt{display:flex;flex-direction:column;gap:10px;min-width:0}
-.dsm-xdpool-rt-new{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dsm-xdpool-rt-editor{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:16px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#36373b) 88%, transparent);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#1c1e22) 82%, transparent);box-shadow:inset 0 1px 0 rgb(255 255 255 / 5%), 0 2px 6px rgb(0 0 0 / 4%)}
 .dsm-xdpool-rt-editorhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dsm-xdpool-rt-edname{font-size:13px;line-height:19px;font-weight:600;color:var(--dsw-alias-label-primary,#e8e8ea)}

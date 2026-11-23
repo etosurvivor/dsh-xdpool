@@ -33,6 +33,7 @@ import {
 } from '../status-paths.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 import { ROUTING_CARD_CSS } from './styles.ts'
+import { THEMED_CONTROLS_CSS } from './themed-controls.css.ts'
 import { PageHero } from './shell.tsx'
 /** The translator the settings section injects; the page renders every string through it. */
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -339,39 +340,30 @@ export function RoutingPage({ t }: RoutingPageProps) {
     setEditing(draft.key)
   }, [])
   return (
-    <main className="main"><div className="mbody dsm-xdpool-rt">
-      <style>{ROUTING_CARD_CSS}</style>
+    <main className="main dsm-xdpool-themed-controls">
+      <style>{ROUTING_CARD_CSS + THEMED_CONTROLS_CSS}</style>
       <PageHero
         title={t?.('route.title') ?? 'Routing'}
         sub={t?.('route.sub') ?? ''}
         pills={<>
-          <span className="dsm-xdpool-pill" data-tone="ok">
-            {t?.('route.memberCount', { count: combos.length }) ?? `${combos.length} chain(s)`}
+          <span className="pill" data-tone="ok">
+            {t?.('route.chainCount', { count: combos.length }) ?? `${combos.length} chain(s)`}
           </span>
           {/* A COUNT, not the sentence that used to sit here. The user reported
               this as a duplicate: the same wording was the hero pill AND the
               search placeholder two hundred pixels below, so the page stated
               one fact twice and showed neither's number. The pill is the
               summary; the box is the control that acts on it. */}
-          <span className="dsm-xdpool-pill" data-tone="off">
+          <span className="pill">
             {t?.('route.rosterCount', { count: candidates.length }) ?? `${candidates.length} model(s)`}
           </span>
         </>}
-      />
-      <div className="dsm-xdpool-rt-new">
-        <span className="dsm-xdpool-rt-hint">{t?.('route.idHint') ?? ''}</span>
-        {/*
-          A primary button, not the filter chip it used to borrow. `.agg-cat` is
-          a *filter* affordance — it sits in a row of mutually exclusive chips
-          and reads as "narrow the list", which is the opposite of "start a new
-          chain". The chip does render here (its rules are in the shared sheet,
-          which the shell injects on every page); it is the MEANING that was
-          wrong, not the styling.
-        */}
-        <button type="button" className="dsm-btn dsm-btn-primary" onClick={addChain}>
+        actions={<button type="button" className="btn btn-primary" onClick={addChain}>
           {t?.('route.newChain') ?? 'New chain'}
-        </button>
-      </div>
+        </button>}
+      />
+      <div className="mbody dsm-xdpool-rt">
+      <p className="dsm-xdpool-rt-hint">{t?.('route.idHint') ?? ''}</p>
       {error !== undefined ? <p className="dsm-xdpool-panel-error">{error}</p> : null}
       {flash !== undefined ? <p className="dsm-xdpool-rt-flash">{flash}</p> : null}
       {status === undefined && error === undefined

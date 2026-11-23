@@ -98,27 +98,111 @@ export const THEMED_CONTROLS_CSS = `
   opacity: 1;
   pointer-events: auto;
 }
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-row,
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-editor {
+.app .dsm-xdpool-routing { container: xd-routing / inline-size; }
+.app.app-wide[data-w="wide"] .dsm-xdpool-routing { grid-column: 2 / -1; }
+.app .dsm-xdpool-routing .sec-title { margin: 0; }
+.dsm-xdpool-route-table {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   background: var(--surface);
-  border-color: var(--line-2);
-  box-shadow: none;
+  overflow: hidden;
 }
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-row:hover {
-  transform: none;
-  border-color: var(--accent-line);
-  box-shadow: none;
+.dsm-xdpool-route-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2.1fr) minmax(5rem, .5fr) 4.25rem 8.5rem;
+  gap: var(--s3);
+  align-items: center;
+  padding: var(--s3);
 }
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-fields {
+.dsm-xdpool-route-row + .dsm-xdpool-route-row { border-top: 1px solid var(--line); }
+.dsm-xdpool-route-row[data-editing="true"], .dsm-xdpool-route-heading {
+  background: var(--surface-2);
+}
+.dsm-xdpool-route-heading { color: var(--muted); font-size: var(--fs-xs); }
+.dsm-xdpool-route-heading > :last-child { text-align: end; }
+.dsm-xdpool-route-identity { display: grid; gap: 3px; min-width: 0; }
+.dsm-xdpool-route-identity strong { font-weight: 650; overflow-wrap: anywhere; }
+.dsm-xdpool-route-identity > span { color: var(--muted); font-size: var(--fs-xs); }
+.dsm-xdpool-route-identity .dsm-xdpool-route-unavailable { color: var(--warn); }
+.dsm-xdpool-route-sequence { min-width: 0; }
+.dsm-xdpool-route-sequence ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dsm-xdpool-route-sequence li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.dsm-xdpool-route-sequence small { color: var(--faint); }
+.dsm-xdpool-route-capacity { font-size: var(--fs-sm); }
+.dsm-xdpool-route-capacity-label { display: none; }
+.dsm-xdpool-route-state { min-width: 0; }
+.dsm-xdpool-route-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+.dsm-xdpool-route-actions .btn { padding-inline: 7px; }
+.dsm-xdpool-route-edit-section { scroll-margin-top: var(--s3); }
+.dsm-xdpool-route-form { min-width: 0; }
+.app .dsm-xdpool-routing .dsm-xdpool-rt-editor {
+  min-inline-size: 0;
+  margin: 0;
+  box-shadow: none;
+  border-color: var(--line);
+  background: var(--surface);
+}
+.app .dsm-xdpool-routing .dsm-xdpool-rt-fields {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
 }
-.app .dsm-xdpool-themed-controls input[type="checkbox"] { accent-color: var(--accent); }
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-lanebox {
+.app .dsm-xdpool-routing .dsm-xdpool-rt-lanebox {
   background: var(--surface-2);
   border-color: var(--line-2);
 }
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-pick,
-.app .dsm-xdpool-themed-controls .dsm-xdpool-rt-field select {
+.app .dsm-xdpool-routing .dsm-xdpool-rt-member { flex-wrap: wrap; }
+.app .dsm-xdpool-routing .dsm-xdpool-rt-mid { flex-basis: 140px; }
+.app .dsm-xdpool-routing .dsm-xdpool-rt-pick,
+.app .dsm-xdpool-routing .dsm-xdpool-rt-field select {
   min-height: 32px;
+}
+.dsm-xdpool-route-laneheader, .dsm-xdpool-route-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.dsm-xdpool-route-laneheader { justify-content: space-between; }
+.dsm-xdpool-route-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--s2) 0;
+  background: var(--bg);
+}
+@container xd-routing (max-width: 650px) {
+  .dsm-xdpool-route-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--s2);
+  }
+  .dsm-xdpool-route-heading { display: none; }
+  .dsm-xdpool-route-identity { grid-row: 1; grid-column: 1; }
+  .dsm-xdpool-route-capacity { grid-row: 1; grid-column: 2; }
+  .dsm-xdpool-route-state { grid-row: 1; grid-column: 3; }
+  .dsm-xdpool-route-capacity-label { display: block; font-size: var(--fs-xs); color: var(--muted); }
+  .dsm-xdpool-route-sequence, .dsm-xdpool-route-actions { grid-column: 1 / -1; }
 }
 `

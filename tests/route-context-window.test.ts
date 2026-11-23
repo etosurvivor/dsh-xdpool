@@ -13,12 +13,18 @@ const textOf = (node: unknown): string => {
 const combo = { id: 'combo:test', name: 'test', models: ['a', 'b', 'c'], platforms: [{ owner: 'workbuddy', models: ['a', 'b', 'c'] }], missing: [], strategy: 'fallback' as const, stickyLimit: 1, enabled: true, contextWindow: 400_000, supportsImages: false }
 
 describe('route context display', () => {
-  it('renders the saved minimum and makes a changed value explicitly a preview', () => {
-    const draft = draftOf(combo)
-    const render = (editable: boolean) => textOf(ChainRow({ draft, editable, preview: editable, candidateById: candidates, onEdit: () => {}, onDelete: () => {} }))
-    expect(render(false)).toContain('Context 400K')
-    draft.flat = ['a', 'c']
-    expect(render(true)).toContain('Context preview 1M (save to apply)')
+  it('renders the saved minimum alongside the channel sequence', () => {
+    const row = ChainRow({
+      draft: draftOf(combo),
+      editable: false,
+      busy: false,
+      confirming: false,
+      candidateById: candidates,
+      onEdit: () => {},
+      onDelete: () => {},
+      onCancelDelete: () => {},
+    })
+    expect(textOf(row)).toContain('400K')
   })
   it('keeps unknown members out of the displayed minimum and handles no available members', () => {
     expect(draftContextWindow(['a', 'missing'], candidates)).toBe(1_000_000)

@@ -679,6 +679,8 @@ export interface PoolWebCombo {
   name: string
   /** Members that exist right now, in order. Empty means the chain is dead. */
   models: readonly string[]
+  /** The saved member order, including members that are currently unavailable. */
+  configuredModels?: readonly string[]
   /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *

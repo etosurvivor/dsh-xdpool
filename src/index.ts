@@ -245,6 +245,7 @@ export function combosStatusOf(
         id: resolved?.id ?? comboId(chain.name),
         name: chain.name,
         models: displayModels,
+        configuredModels: chain.models,
         // Grouped from what the ROUTER can actually serve, not from the stored
         // groups: a platform whose every model disappeared would otherwise render
         // as a card with nothing in it, and the editor would offer to reorder

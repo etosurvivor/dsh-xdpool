@@ -23,6 +23,7 @@
  * @module dsh-xdpool/client/RoutingPage
  */
 import { channelMemberOf, flattenMember, memberForOwner } from '../member-id.ts'
+import { REGISTERED_CHANNELS } from '../channel-roster.ts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   POOL_COMBOS_PATH,
@@ -35,6 +36,8 @@ import type { XdPoolSettingsKey } from './locales.ts'
 import { ROUTING_CARD_CSS } from './styles.ts'
 import { THEMED_CONTROLS_CSS } from './themed-controls.css.ts'
 import { PageHero } from './shell.tsx'
+import { BrandTile } from './brand-tile.tsx'
+import { channelIcon, channelInitials } from './channel-icons.ts'
 /** The translator the settings section injects; the page renders every string through it. */
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 /** Props delivered by the slot wrapper in {@link ./PoolCard}. */
@@ -150,7 +153,7 @@ export function draftOf(combo: PoolWebCombo): ChainDraft {
     // `flattenDraft(platforms)`: grouping is lossy for an interleaved chain, so
     // deriving it here would reorder the user's fallbacks the moment the page
     // rendered, and the next Save would write that new order back.
-    flat: [
+    flat: Array.isArray(combo.configuredModels) ? [...combo.configuredModels] : [
       ...(Array.isArray(combo.models) ? combo.models : []),
       ...(Array.isArray(combo.missing) ? combo.missing : [])
         .filter(id => !(Array.isArray(combo.models) ? combo.models : []).includes(id)),
@@ -184,63 +187,86 @@ export function draftContextWindow(models: readonly string[], candidates: Readon
     .filter((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
   return windows.length === 0 ? undefined : Math.min(...windows)
 }
+function decodeCombos(value: unknown): PoolWebCombosStatus {
+  const document = value as Partial<PoolWebCombosStatus> | null
+  if (document == null || !Array.isArray(document.combos) || !Array.isArray(document.candidates)) {
+    throw new Error('Invalid route list response')
+  }
+  return document as PoolWebCombosStatus
+}
+
+async function readCombos(signal?: AbortSignal): Promise<PoolWebCombosStatus> {
+  const response = await fetch(POOL_COMBOS_PATH, {
+    headers: { accept: 'application/json' },
+    credentials: 'same-origin',
+    ...signal === undefined ? {} : { signal },
+  })
+  const value: unknown = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const detail = value as { error?: string } | undefined
+    throw new Error(detail?.error ?? `HTTP ${response.status}`)
+  }
+  return decodeCombos(value)
+}
+
+/** Preserve the saved order whenever the grouped editor has not changed it. */
+export function routeSaveEntry(draft: ChainDraft) {
+  const grouped = flattenDraft(draft.platforms)
+  const preservesOrder = grouped.length === draft.flat.length && grouped.every((id, index) => id === draft.flat[index])
+  return {
+    ...draft.id === undefined ? {} : { id: draft.id },
+    name: draft.name.trim(),
+    // When present, the server uses platforms as the authoritative order.
+    ...(preservesOrder ? { platforms: draft.platforms } : {}),
+    models: draft.flat,
+    strategy: draft.strategy,
+    stickyLimit: draft.stickyLimit,
+    enabled: draft.enabled,
+  }
+}
+
+function sameRoute(left: ChainDraft, right: ChainDraft): boolean {
+  return left.id === right.id && left.name === right.name && left.enabled === right.enabled
+    && left.strategy === right.strategy && left.stickyLimit === right.stickyLimit
+    && left.flat.length === right.flat.length && left.flat.every((id, index) => id === right.flat[index])
+}
+
+type Editor = { draft: ChainDraft; original?: ChainDraft }
+
 export function RoutingPage({ t }: RoutingPageProps) {
   const [status, setStatus] = useState<PoolWebCombosStatus | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
-  const [flash, setFlash] = useState<string | undefined>(undefined)
-  const [drafts, setDrafts] = useState<ChainDraft[]>([])
+  const [flash, setFlash] = useState<{ text: string; ok: boolean } | undefined>(undefined)
   const [saving, setSaving] = useState(false)
-  /** Key of the chain being edited, or `undefined` when nothing is open. */
-  const [editing, setEditing] = useState<string | undefined>(undefined)
-  /** Model id chosen in the add-member row. */
-  const [picked, setPicked] = useState('')
-  /** True once the drafts were seeded from the server, so later polls don't stomp edits. */
-  const seeded = useRef(false)
+  const [editor, setEditor] = useState<Editor | undefined>(undefined)
+  const [confirming, setConfirming] = useState<ChainDraft | undefined>(undefined)
+  const editorRef = useRef<HTMLElement | null>(null)
   const mounted = useRef(true)
+  const writeInFlight = useRef(false)
+  const revision = useRef(0)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
+  const editorKey = editor?.draft.key
+  useEffect(() => {
+    if (editorKey === undefined) return
+    editorRef.current?.scrollIntoView({ block: 'start' })
+    editorRef.current?.querySelector<HTMLInputElement>('input[type="text"]')?.focus({ preventScroll: true })
+  }, [editorKey])
+  const load = useCallback(async (signal: AbortSignal): Promise<void> => {
+    if (writeInFlight.current) return
+    const startedAt = revision.current
     try {
-      const response = await fetch(POOL_COMBOS_PATH, {
-        headers: { accept: 'application/json' },
-        credentials: 'same-origin',
-        ...signal === undefined ? {} : { signal },
-      })
-      const value: unknown = await response.json().catch(() => undefined)
-      if (!response.ok) {
-        const detail = value as { error?: string } | undefined
-        if (mounted.current) setError(detail?.error ?? `HTTP ${response.status}`)
-        return
-      }
-      if (mounted.current && signal?.aborted !== true) {
-        const next = value as PoolWebCombosStatus
+      const next = await readCombos(signal)
+      if (mounted.current && !signal.aborted && startedAt === revision.current) {
         setStatus(next)
         setError(undefined)
-        // Seed the editor from the server's chains ONCE. Without this the list
-        // would render "no chain yet" for a profile that has three of them, and
-        // the first save would then wipe all three — the panel silently deleting
-        // work because it never showed it. `seeded` keeps a later re-read from
-        // discarding edits in flight.
-        //
-        // The guard is read and set BEFORE the state update is queued, and that
-        // ordering is the whole fix. The previous form put the guard INSIDE the
-        // updater callback and then flipped the flag on the following line —
-        // React runs that callback later, in the commit phase, by which point
-        // the flag was already true, so the callback always returned the
-        // unchanged value and the editor stayed empty for a profile whose server
-        // did have chains. The list then rendered "no chain yet" and the first
-        // save posted an empty table over the real chains.
-        if (!seeded.current) {
-          seeded.current = true
-          setDrafts((next.combos ?? []).map(draftOf))
-        }
       }
     } catch (cause: unknown) {
-      // Same contract as the provider page: a dead panel says so in place. The
-      // pool keeps serving whatever chains it already resolved.
-      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
+      if (mounted.current && !signal.aborted && startedAt === revision.current) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     }
   }, [])
   useEffect(() => {
@@ -255,275 +281,261 @@ export function RoutingPage({ t }: RoutingPageProps) {
     const timer = window.setInterval(() => { void refresh() }, 5000)
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [load])
-  const combos = status?.combos ?? []
+
+  const drafts = useMemo(() => status?.combos.map(draftOf) ?? [], [status?.combos])
   const candidates = status?.candidates ?? []
-  const candidateById = useMemo(() => {
-    const map = new Map<string, PoolWebComboCandidate>()
-    for (const candidate of candidates) map.set(candidate.id, candidate)
-    return map
-  }, [candidates])
-  // The add-member picker lists the roster itself. It USED to be preceded by a
-  // text box whose placeholder repeated the hero pill verbatim ("Models you can
-  // put in a chain"), which is why the user called the row meaningless: the box
-  // restated a fact already on screen while the `<select>` beside it did the
-  // narrowing natively (a select's own type-ahead matches on first letters). One
-  // control, one job. `workbuddy` stays out: it is the pool lane's own provider
-  // id, not a model, and routing through it would mean chaining the pool against
-  // itself.
+  const candidateById = useMemo(() => new Map(candidates.map(candidate => [candidate.id, candidate])), [candidates])
   const roster = useMemo(() => candidates.filter(candidate => candidate.id !== 'workbuddy'), [candidates])
-  const current = drafts.find(draft => draft.key === editing)
-  const patchDraft = useCallback((changes: Partial<ChainDraft>): void => {
-    setDrafts(prev => prev.map(draft => (draft.key === editing ? { ...draft, ...changes } : draft)))
-  }, [editing])
-  const save = useCallback(async (): Promise<void> => {
+
+  const persist = async (original: ChainDraft | undefined, update: ChainDraft | undefined): Promise<boolean> => {
+    if (status === undefined || writeInFlight.current) return false
+    writeInFlight.current = true
+    revision.current += 1
     setSaving(true)
+    setFlash(undefined)
     try {
+      // The endpoint replaces the whole table. Preserve other chains from a fresh
+      // read, and stop if the particular chain being changed has moved on.
+      const latest = await readCombos()
+      if (!mounted.current) return false
+      setStatus(latest)
+      setError(undefined)
+      const saved = latest.combos.map(draftOf)
+      const target = original === undefined ? undefined : saved.find(draft => draft.id === original.id)
+      if (original !== undefined && (target === undefined || !sameRoute(original, target))) {
+        throw new Error(t?.('route.editConflict') ?? 'This chain changed elsewhere. Reopen it and apply your changes again.')
+      }
+      const next = original === undefined
+        ? [...saved, ...(update === undefined ? [] : [update])]
+        : saved.flatMap(draft => draft.id !== original.id ? [draft] : update === undefined ? [] : [update])
       const response = await fetch(POOL_COMBOS_SAVE_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        // The WHOLE table, because the server replaces it: a chain removed here
-        // must actually disappear, and a partial patch cannot express "drop the
-        // member the user deleted from the middle of a chain".
-        //
-        // Wrapped in `{ combos: … }`, NOT sent as a bare array. The route reads
-        // `body['combos']`, so an array body made it fall into its
-        // `Array.isArray(raw) ? raw : []` guard and save an EMPTY table — the
-        // panel said "Saved", the chains were gone, and nothing in the response
-        // distinguished that from a successful write of nothing. The route now
-        // accepts both shapes so an already-shipped card cannot wipe a table,
-        // but the shape it documents is this one.
-        body: JSON.stringify({
-          combos: drafts.map(draft => ({
-            ...draft.id === undefined ? {} : { id: draft.id },
-            name: draft.name,
-            // BOTH shapes: `platforms` is what the editor works in, `models` is the
-            // flattened sequence every resolver reads. The server derives `models`
-            // from `platforms`, so sending both costs nothing and keeps a build
-            // that predates the two-level editor from seeing an empty chain.
-            platforms: draft.platforms.map(group => ({ owner: group.owner, models: group.models })),
-            models: draft.flat,
-            strategy: draft.strategy,
-            stickyLimit: draft.stickyLimit,
-            enabled: draft.enabled,
-          })),
-        }),
+        body: JSON.stringify({ combos: next.map(routeSaveEntry) }),
       })
+      const value: unknown = await response.json().catch(() => undefined)
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({})) as { error?: string }
-        if (mounted.current) setFlash(`${t?.('route.saveFailed') ?? 'Could not save'}: ${detail.error ?? `HTTP ${response.status}`}`)
-        return
+        const detail = value as { error?: string } | undefined
+        throw new Error(detail?.error ?? `HTTP ${response.status}`)
       }
-      if (!mounted.current) return
-      // Re-read from the RESPONSE rather than keeping the local drafts: the
-      // server is what mints ids for brand-new chains, so keeping the local
-      // copy would leave a saved chain still keyed by `undefined` and the next
-      // save would look like a fresh add rather than an edit.
-      const next = (await response.json().catch(() => undefined)) as PoolWebCombosStatus
-      setStatus(next)
-      setDrafts((next.combos ?? []).map(draftOf))
-      setFlash(t?.('route.saved') ?? 'Saved')
-      setEditing(undefined)
+      if (!mounted.current) return false
+      const returned = decodeCombos(value)
+      setStatus(returned)
+      if (returned.combos.length !== next.length) {
+        throw new Error(t?.('route.saveRejected') ?? 'The server did not keep this change. Check the chain name and members.')
+      }
+      setFlash({
+        text: update === undefined ? (t?.('route.deleted') ?? 'Chain deleted') : (t?.('route.saved') ?? 'Chain saved'),
+        ok: true,
+      })
+      return true
     } catch (cause: unknown) {
       if (mounted.current) {
-        setFlash(`${t?.('route.saveFailed') ?? 'Could not save'}: ${cause instanceof Error ? cause.message : String(cause)}`)
+        const reason = cause instanceof Error ? cause.message : String(cause)
+        setFlash({ text: `${t?.('route.saveFailed') ?? 'Could not save the chain'} · ${reason}`, ok: false })
       }
+      return false
     } finally {
+      writeInFlight.current = false
       if (mounted.current) setSaving(false)
     }
-  }, [drafts, t])
-  const addChain = useCallback((): void => {
-    const draft = blankDraft()
-    // No id: the server mints one from the name on save. Editing it here would
-    // mean showing the user an id derived from a name they have not typed yet.
-    setDrafts(prev => [...prev, draft])
-    setEditing(draft.key)
-  }, [])
+  }
+
+  const startEditing = (draft?: ChainDraft): void => {
+    setConfirming(undefined)
+    setFlash(undefined)
+    setEditor(draft === undefined ? { draft: blankDraft() } : { draft, original: draft })
+  }
+
+  const submitEditor = async (): Promise<void> => {
+    if (editor === undefined || editor.draft.name.trim() === '' || editor.draft.flat.length === 0) return
+    if (await persist(editor.original, editor.draft) && mounted.current) setEditor(undefined)
+  }
+
+  const confirmDelete = async (draft: ChainDraft): Promise<void> => {
+    if (await persist(draft, undefined) && mounted.current) setConfirming(undefined)
+  }
+
   return (
-    <main className="main dsm-xdpool-themed-controls">
+    <main className="main dsm-xdpool-themed-controls dsm-xdpool-routing" aria-label={t?.('route.title') ?? 'Routing'}>
       <style>{ROUTING_CARD_CSS + THEMED_CONTROLS_CSS}</style>
       <PageHero
         title={t?.('route.title') ?? 'Routing'}
-        sub={t?.('route.sub') ?? ''}
-        pills={<>
-          <span className="pill" data-tone="ok">
-            {t?.('route.chainCount', { count: combos.length }) ?? `${combos.length} chain(s)`}
-          </span>
-          {/* A COUNT, not the sentence that used to sit here. The user reported
-              this as a duplicate: the same wording was the hero pill AND the
-              search placeholder two hundred pixels below, so the page stated
-              one fact twice and showed neither's number. The pill is the
-              summary; the box is the control that acts on it. */}
-          <span className="pill">
-            {t?.('route.rosterCount', { count: candidates.length }) ?? `${candidates.length} model(s)`}
-          </span>
-        </>}
-        actions={<button type="button" className="btn btn-primary" onClick={addChain}>
+        sub={t?.('route.sub')}
+        actions={<button
+          type="button"
+          className="btn btn-primary"
+          disabled={status === undefined || saving || editor !== undefined}
+          onClick={() => { startEditing() }}
+        >
           {t?.('route.newChain') ?? 'New chain'}
         </button>}
       />
-      <div className="mbody dsm-xdpool-rt">
-      <p className="dsm-xdpool-rt-hint">{t?.('route.idHint') ?? ''}</p>
-      {error !== undefined ? <p className="dsm-xdpool-panel-error">{error}</p> : null}
-      {flash !== undefined ? <p className="dsm-xdpool-rt-flash">{flash}</p> : null}
-      {status === undefined && error === undefined
-        ? <p className="dsm-xdpool-panel-empty">{t?.('route.loading') ?? 'Reading…'}</p>
-        : null}
-      {current !== undefined
-        ? <ChainEditor
-          draft={current}
-          roster={roster}
-          busy={saving}
-          candidateById={candidateById}
-          t={t}
-          onChange={patchDraft}
-        />
-        : null}
-      {status === undefined
-        ? null
-        : drafts.length === 0
-          ? <p className="dsm-xdpool-panel-empty">{t?.('route.empty') ?? 'No chain yet.'}</p>
-          : <div className="dsm-xdpool-rt-list">
-              {drafts.map(draft => (
-                <ChainRow
-                  key={draft.key}
-                  draft={draft}
-                  editable={draft.key === editing}
-                  preview={draft.key === editing || (() => {
-                    const saved = combos.find(combo => combo.id === draft.id)
-                    return saved === undefined || JSON.stringify(draft.flat) !== JSON.stringify(draftOf(saved).flat)
-                  })()}
-                  candidateById={candidateById}
-                  t={t}
-                  onEdit={() => { setEditing(draft.key) }}
-                  onDelete={() => {
-                    setDrafts(prev => prev.filter(entry => entry !== draft))
-                    if (editing === draft.key) setEditing(undefined)
-                  }}
-                />
-              ))}
-              <div className="dsm-xdpool-rt-actions">
-                {/* The shared button, not the aggregate filter chip this used to
-                    borrow. The chip renders here — its rules are in the shared
-                    sheet, which the shell injects on every page — but it is a
-                    filter affordance: a 999px-radius pill that sits in a row of
-                    mutually exclusive options. Saving chains is an action, and
-                    this page now says so with the same control the pool card
-                    uses for its own saves. */}
-                <button
-                  type="button"
-                  className="dsm-btn dsm-btn-primary"
-                  disabled={saving}
-                  onClick={() => { void save() }}
-                >
-                  {saving ? (t?.('route.saving') ?? 'Saving…') : (t?.('route.save') ?? 'Save chains')}
-                </button>
-              </div>
-            </div>}
-    </div></main>
+      <div className="mbody">
+        {error === undefined ? null : <p className="dsm-xdpool-panel-error" role="alert">{error}</p>}
+        {flash === undefined || editor !== undefined ? null : (
+          <p className={flash.ok ? 'note' : 'dsm-xdpool-panel-error'} role={flash.ok ? 'status' : 'alert'}>{flash.text}</p>
+        )}
+        <section className="sec" aria-label={t?.('route.chainList') ?? 'Routing chains'}>
+          <div className="sec-head">
+            <h3 className="sec-title">{t?.('route.chainList') ?? 'Routing chains'}</h3>
+            {status === undefined ? null : <span className="sec-n num">{drafts.length}</span>}
+          </div>
+          {status === undefined
+            ? (error === undefined ? <p className="note">{t?.('route.loading') ?? 'Reading…'}</p> : null)
+            : drafts.length === 0
+              ? <p className="note">{t?.('route.empty') ?? 'No chain yet.'}</p>
+              : <div className="dsm-xdpool-route-table" role="table" aria-label={t?.('route.chainList') ?? 'Routing chains'}>
+                  <div className="dsm-xdpool-route-row dsm-xdpool-route-heading" role="row">
+                    <span role="columnheader">{t?.('route.chainName') ?? 'Chain'}</span>
+                    <span role="columnheader">{t?.('route.channelSequence') ?? 'Channel order'}</span>
+                    <span role="columnheader">{t?.('route.contextTitle') ?? 'Context'}</span>
+                    <span role="columnheader">{t?.('route.stateTitle') ?? 'Status'}</span>
+                    <span role="columnheader">{t?.('route.actionsTitle') ?? 'Actions'}</span>
+                  </div>
+                  {drafts.map(draft => (
+                    <ChainRow
+                      key={draft.key}
+                      draft={draft}
+                      editable={editorKey === draft.key}
+                      busy={saving || editor !== undefined}
+                      confirming={confirming?.key === draft.key}
+                      candidateById={candidateById}
+                      t={t}
+                      onEdit={() => { startEditing(draft) }}
+                      onDelete={() => {
+                        if (confirming?.key === draft.key) void confirmDelete(confirming)
+                        else { setConfirming(draft); setFlash(undefined) }
+                      }}
+                      onCancelDelete={() => { setConfirming(undefined) }}
+                    />
+                  ))}
+                </div>}
+        </section>
+        {editor === undefined ? null : (
+          <section className="sec dsm-xdpool-route-edit-section" ref={editorRef}>
+            <div className="sec-head">
+              <h3 className="sec-title">{editor.original === undefined ? (t?.('route.newChain') ?? 'New chain') : (t?.('route.editChain') ?? 'Edit chain')}</h3>
+              <span className="sec-n num">
+                {t?.('route.rosterCount', { count: candidates.length }) ?? `${candidates.length} available models`}
+              </span>
+            </div>
+            <ChainEditor
+              key={editorKey}
+              draft={editor.draft}
+              roster={roster}
+              busy={saving}
+              message={flash?.text}
+              candidateById={candidateById}
+              t={t}
+              onChange={changes => { setEditor(previous => previous === undefined ? previous : { ...previous, draft: { ...previous.draft, ...changes } }) }}
+              onSubmit={() => { void submitEditor() }}
+              onCancel={() => { setEditor(undefined); setFlash(undefined) }}
+            />
+          </section>
+        )}
+      </div>
+    </main>
   )
 }
-/**
- * One chain row.
- *
- * Members are rendered from the DRAFT, not from the server's `models` list, and
- * the draft carries `missing` ids too. That is what lets the panel show a member
- * the roster lost instead of quietly presenting a shorter chain than the user
- * typed.
- */
+
+export function routeChannelRuns(draft: ChainDraft): Array<{ owner: string; count: number }> {
+  const owners = new Map(draft.platforms.flatMap(platform =>
+    platform.models.map(model => [flattenMember(platform.owner, model), platform.owner] as const),
+  ))
+  const runs: Array<{ owner: string; count: number }> = []
+  for (const model of draft.flat) {
+    const owner = owners.get(model) ?? channelMemberOf(model)?.channel
+      ?? (model.includes('/') ? model.slice(0, model.indexOf('/')) : 'workbuddy')
+    const tail = runs.at(-1)
+    if (tail?.owner === owner) tail.count += 1
+    else runs.push({ owner, count: 1 })
+  }
+  return runs
+}
+
+function ChannelMark({ owner, name }: { owner: string; name: string }) {
+  const channelId = owner === 'workbuddy' ? 'buddy' : owner === 'xdpool-global' ? 'workbuddy' : owner
+  const channel = REGISTERED_CHANNELS.find(entry => entry.id === channelId)
+  return <BrandTile size={16} glyph="chat" accent={channel?.accent ?? 'var(--accent)'}
+    icon={channelIcon(channelId)} initials={channelInitials(name)} />
+}
+
 export function ChainRow({
   draft,
   editable,
-  preview,
+  busy,
+  confirming,
   candidateById,
   t,
   onEdit,
   onDelete,
+  onCancelDelete,
 }: {
   draft: ChainDraft
   editable: boolean
-  preview: boolean
-  candidateById: Map<string, PoolWebComboCandidate>
+  busy: boolean
+  confirming: boolean
+  candidateById: ReadonlyMap<string, PoolWebComboCandidate>
   t?: Translate | undefined
   onEdit: () => void
   onDelete: () => void
+  onCancelDelete: () => void
 }) {
-  /**
-   * Members the roster cannot serve right now, computed from the FLATTENED draft.
-   *
-   * Flattened rather than read off the groups, so the check matches what would be
-   * saved: a group holds bare ids and the roster holds composite ones, and
-   * comparing the two shapes directly would mark every aggregate member missing.
-   */
   const flat = draft.flat
   const missing = flat.filter(model => candidateById.has(model) === false)
   const window = draftContextWindow(flat, candidateById)
   const windowText = window === undefined ? '—' : compact(window)
+  const channels = routeChannelRuns(draft)
+  const strategy = draft.strategy === 'round-robin' ? t?.('route.balanceShort') ?? 'Balanced' : t?.('route.fallbackShort') ?? 'Fallback'
   return (
-    <div className="dsm-xdpool-rt-row" data-off={draft.enabled ? 'false' : 'true'}>
-      <div className="dsm-xdpool-rt-rowhead">
-        <span className="dsm-xdpool-rt-name">{draft.name === '' ? (t?.('route.newChain') ?? 'New chain') : draft.name}</span>
-        {draft.id !== undefined
-          ? <span className="dsm-xdpool-rt-cid">{draft.id}</span>
-          : null}
-        <span className="dsm-xdpool-pill" data-tone={draft.enabled ? 'ok' : 'off'}>
+    <div className="dsm-xdpool-route-row" role="row" data-editing={editable ? 'true' : undefined}>
+      <div className="dsm-xdpool-route-identity" role="cell">
+        <strong title={draft.id}>{draft.name}</strong>
+        <span>{strategy} · {t?.('route.memberCount', { count: flat.length }) ?? `${flat.length} member(s)`}</span>
+        {missing.length === 0 ? null : (
+          <span className="dsm-xdpool-route-unavailable" title={t?.('route.missing', { models: missing.join(', ') }) ?? missing.join(', ')}>
+            {t?.('route.missingCount', { count: missing.length }) ?? `${missing.length} unavailable`}
+          </span>
+        )}
+      </div>
+      <div className="dsm-xdpool-route-sequence" role="cell">
+        {channels.length === 0 ? <span className="note">{t?.('route.noMembers') ?? 'Add members.'}</span> : (
+          <ol>
+            {channels.map(({ owner, count }, index) => {
+              const name = ownerName(owner, t)
+              return (
+                <li key={`${owner}-${index}`}>
+                  {index === 0 ? null : <span aria-hidden="true">→</span>}
+                  <ChannelMark owner={owner} name={name} />
+                  <span>{name}</span>
+                  {count > 1 ? <small>×{count}</small> : null}
+                </li>
+              )
+            })}
+          </ol>
+        )}
+      </div>
+      <div className="dsm-xdpool-route-capacity" role="cell" title={t?.('route.contextHint')}>
+        <span className="dsm-xdpool-route-capacity-label">{t?.('route.contextTitle') ?? 'Context'}</span>
+        <span className="num" aria-label={t?.('route.contextWindow', { tokens: windowText }) ?? `Context ${windowText}`}>{windowText}</span>
+      </div>
+      <div className="dsm-xdpool-route-state" role="cell">
+        <span className="pill" data-tone={draft.enabled ? 'ok' : undefined}>
           {draft.enabled ? (t?.('route.enabled') ?? 'Enabled') : (t?.('route.chainDisabled') ?? 'Disabled')}
         </span>
-        <span className="dsm-xdpool-pills">
-          <span className="dsm-xdpool-pill" data-tone="off">
-            {t?.('route.platformCount', { count: draft.platforms.length }) ?? `${draft.platforms.length} platform(s)`}
-          </span>
-          <span className="dsm-xdpool-pill" data-tone="off">
-            {t?.('route.memberCount', { count: flat.length }) ?? `${flat.length} model(s)`}
-          </span>
-          <span className="dsm-xdpool-pill" data-tone="off" title={t?.('route.contextHint') ?? 'Smallest context window among currently available members.'}>
-            {preview
-              ? (t?.('route.contextPreview', { tokens: windowText }) ?? `Context preview ${windowText} (save to apply)`)
-              : (t?.('route.contextWindow', { tokens: windowText }) ?? `Context ${windowText}`)}
-          </span>
-        </span>
-        <span className="dsm-xdpool-pageactions">
-          {/* An outline button, not the aggregate filter chip this borrowed: the
-              chip's rule is in the shared sheet, so it renders, but Edit sits in
-              a pair of per-row actions and reading as one filter pill among
-              options made the pair look like a choice rather than a pair of
-              commands. */}
-          <button type="button" className="dsm-btn dsm-btn-outline" onClick={onEdit}>
-            {editable ? (t?.('route.editOpen') ?? 'Editing') : (t?.('route.edit') ?? 'Edit')}
-          </button>
-          <button type="button" className="dsm-xdpool-rt-drop" onClick={onDelete}>
-            {t?.('route.removeMember') ?? 'Remove'}
-          </button>
-        </span>
       </div>
-      {/*
-        The chain as PLATFORM CAPSULES, numbered in the order the router walks
-        them: `1. TRAE（字节）· 1`. The number is the priority, the trailing figure
-        is how many of that platform's models are in the chain — which together say
-        "tries TRAE first, one model there" without opening the editor.
-
-        This replaced a flat list of model ids, which stated the same sequence but
-        made the reader work out the platform boundaries themselves. That is the
-        part the two-level editor is for, and it should be visible collapsed too.
-      */}
-      {draft.platforms.length === 0
-        ? <p className="dsm-xdpool-rt-warn">{t?.('route.noMembers') ?? 'Add at least one member.'}</p>
-        : <ol className="dsm-xdpool-rt-lanes">
-            {draft.platforms.map((platform, index) => (
-              <li className="dsm-xdpool-rt-lane" key={`${platform.owner}-${index}`}>
-                <span className="dsm-xdpool-rt-ord">{index + 1}</span>
-                <span className="dsm-xdpool-rt-lanename" title={platform.owner}>
-                  {ownerName(platform.owner, t)}
-                </span>
-                <span className="dsm-xdpool-rt-lanecount">· {platform.models.length}</span>
-              </li>
-            ))}
-          </ol>}
-      {missing.length > 0
-        ? <p className="dsm-xdpool-rt-warn">
-            {t?.('route.missing', { models: missing.join(', ') }) ?? missing.join(', ')}
-          </p>
-        : null}
+      <div className="dsm-xdpool-route-actions" role="cell">
+        {confirming
+          ? <button type="button" className="btn" disabled={busy} onClick={onCancelDelete}>{t?.('route.cancel') ?? 'Cancel'}</button>
+          : <button type="button" className="btn" disabled={busy} onClick={onEdit}>
+              {editable ? (t?.('route.editOpen') ?? 'Editing') : (t?.('route.edit') ?? 'Edit')}
+            </button>}
+        <button type="button" className="btn btn-danger" disabled={busy} onClick={onDelete}>
+          {confirming ? (t?.('route.confirmDelete') ?? 'Confirm deletion') : (t?.('route.delete') ?? 'Delete')}
+        </button>
+      </div>
     </div>
   )
 }
@@ -538,7 +550,7 @@ export function ChainRow({
 function ownerName(owner: string, t?: Translate | undefined): string {
   if (owner === 'workbuddy') return t?.('route.ownerPool') ?? 'WorkBuddy 国内版'
   if (owner === 'xdpool-global') return t?.('route.ownerGlobal') ?? 'WorkBuddy 国际版'
-  return owner
+  return REGISTERED_CHANNELS.find(channel => channel.id === owner)?.name ?? owner
 }
 /**
  * The model id WITHOUT its provider prefix.
@@ -573,16 +585,22 @@ function ChainEditor({
   draft,
   roster,
   busy,
+  message,
   candidateById,
   t,
   onChange,
+  onSubmit,
+  onCancel,
 }: {
   draft: ChainDraft
   roster: readonly PoolWebComboCandidate[]
   busy: boolean
+  message?: string | undefined
   candidateById: Map<string, PoolWebComboCandidate>
   t?: Translate | undefined
   onChange: (changes: Partial<ChainDraft>) => void
+  onSubmit: () => void
+  onCancel: () => void
 }) {
   /**
    * One pending selection per platform, keyed by owner, plus one for the
@@ -640,195 +658,212 @@ function ChainEditor({
   const candidatesFor = (owner: string, group: { models: readonly string[] }): readonly PoolWebComboCandidate[] =>
     roster.filter(candidate => candidate.owner === owner && !group.models.includes(bareModelOf(candidate)))
 
+  const window = draftContextWindow(draft.flat, candidateById)
+  const windowText = window === undefined ? '—' : compact(window)
   return (
-    <div className="dsm-xdpool-rt-editor">
-      <div className="dsm-xdpool-rt-editorhead">
-        <span className="dsm-xdpool-rt-edname">
-          {draft.name === '' ? (t?.('route.newChain') ?? 'New chain') : draft.name}
-        </span>
-        <label className="dsm-xdpool-switch">
-          <input
-            type="checkbox"
-            checked={draft.enabled}
-            onChange={event => { onChange({ enabled: event.target.checked }) }}
-          />
-          <span>{t?.('route.enabled') ?? 'Enabled'}</span>
-        </label>
-      </div>
-      <div className="dsm-xdpool-rt-fields">
-        <label className="dsm-xdpool-rt-field">
-          <span>{t?.('route.chainName') ?? 'Chain name'}</span>
-          <input
-            type="text"
-            value={draft.name}
-            placeholder={t?.('route.chainNamePlaceholder') ?? ''}
-            onChange={event => { onChange({ name: event.target.value }) }}
-          />
-        </label>
-        <label className="dsm-xdpool-rt-field">
-          <span>{t?.('route.strategy') ?? 'Strategy'}</span>
-          <select
-            value={draft.strategy}
-            onChange={event => { onChange({ strategy: event.target.value === 'round-robin' ? 'round-robin' : 'fallback' }) }}
-          >
-            <option value="fallback">{t?.('route.strategyFallback') ?? 'Fallback'}</option>
-            <option value="round-robin">{t?.('route.strategyRoundRobin') ?? 'Round robin'}</option>
-          </select>
-        </label>
-      </div>
-      <p className="dsm-xdpool-rt-hint">{draft.strategy === 'round-robin'
-        ? (t?.('route.stickyHint') ?? '')
-        : (t?.('route.fallbackHint') ?? 'Each request starts from the first available member.')}</p>
-
-      <p className="dsm-xdpool-rt-hint">{draft.strategy === 'round-robin'
-        ? (t?.('route.platformOrderLru') ?? 'Platform order breaks ties between equally unused routes')
-        : (t?.('route.platformOrder') ?? 'Platform order (higher is tried first)')}</p>
-      {draft.platforms.length === 0
-        ? <p className="dsm-xdpool-rt-warn">{t?.('route.noMembers') ?? 'Add at least one member.'}</p>
-        : <div className="dsm-xdpool-rt-laneboxes">
-            {draft.platforms.map((platform, index) => {
-              const group = { models: platform.models }
-              const choices = candidatesFor(platform.owner, group)
-              const picked = pickByLane[platform.owner] ?? ''
-              return (
-                <div className="dsm-xdpool-rt-lanebox" key={`${platform.owner}-${index}`}>
-                  <div className="dsm-xdpool-rt-lanebox-head">
-                    <span className="dsm-xdpool-rt-ord">{index + 1}</span>
-                    <span className="dsm-xdpool-rt-lanebox-name">{ownerName(platform.owner, t)}</span>
-                    <span className="dsm-xdpool-rt-cid">{platform.owner}</span>
-                  </div>
-                  <div className="dsm-xdpool-rt-laneacts">
-                    <button type="button" className="dsm-xdpool-rt-drop" disabled={index === 0} onClick={() => { moveLane(index, -1) }}>
-                      {t?.('route.moveUp') ?? 'Up'}
-                    </button>
-                    <button type="button" className="dsm-xdpool-rt-drop" disabled={index === draft.platforms.length - 1} onClick={() => { moveLane(index, 1) }}>
-                      {t?.('route.moveDown') ?? 'Down'}
-                    </button>
-                    <button type="button" className="dsm-xdpool-rt-drop" onClick={() => { dropLane(index) }}>
-                      {t?.('route.removePlatform') ?? 'Remove'}
-                    </button>
-                  </div>
-                  {platform.models.length === 0
-                    ? <p className="dsm-xdpool-rt-hint">{t?.('route.platformNoModels') ?? 'No model added to this platform yet.'}</p>
-                    : <ol className="dsm-xdpool-rt-members">
-                        {platform.models.map((model, modelIndex) => {
-                          const fullId = flattenMember(platform.owner, model)
-                          const candidate = candidateById.get(fullId)
-                          return (
-                            <li className="dsm-xdpool-rt-member" key={`${model}-${modelIndex}`}>
-                              <span className="dsm-xdpool-rt-ord">{modelIndex + 1}</span>
-                              <span className="dsm-xdpool-rt-mid" title={fullId}>{model}</span>
-                              {candidate === undefined
-                                ? <span className="dsm-xdpool-agg-tag dsm-xdpool-rt-mtag" data-tone="busy">
-                                    {t?.('route.unusable') ?? 'needs a key'}
-                                  </span>
-                                : <span className="dsm-xdpool-agg-tag dsm-xdpool-rt-mtag" data-tone="ok">
-                                    {compact(candidate.contextWindow)}
-                                  </span>}
-                              <button
-                                type="button"
-                                className="dsm-xdpool-rt-drop"
-                                disabled={modelIndex === 0}
-                                onClick={() => {
-                                  const next = [...platform.models]
-                                  const [moved] = next.splice(modelIndex, 1)
-                                  if (moved === undefined) return
-                                  next.splice(modelIndex - 1, 0, moved)
-                                  patchLane(index, { models: next })
-                                }}
-                              >
-                                {t?.('route.moveUp') ?? 'Up'}
-                              </button>
-                              <button
-                                type="button"
-                                className="dsm-xdpool-rt-drop"
-                                disabled={modelIndex === platform.models.length - 1}
-                                onClick={() => {
-                                  const next = [...platform.models]
-                                  const [moved] = next.splice(modelIndex, 1)
-                                  if (moved === undefined) return
-                                  next.splice(modelIndex + 1, 0, moved)
-                                  patchLane(index, { models: next })
-                                }}
-                              >
-                                {t?.('route.moveDown') ?? 'Down'}
-                              </button>
-                              <button
-                                type="button"
-                                className="dsm-xdpool-rt-drop"
-                                onClick={() => { patchLane(index, { models: platform.models.filter(entry => entry !== model) }) }}
-                              >
-                                {t?.('route.removeMember') ?? 'Remove'}
-                              </button>
-                            </li>
-                          )
-                        })}
-                      </ol>}
-                  {/* One picker per platform, and it lists only THAT platform's
-                      models — the grouping is now structural, so a grouped
-                      dropdown would repeat what the card already says. */}
-                  {choices.length === 0
-                    ? null
-                    : <div className="dsm-xdpool-rt-addrow">
-                        <select
-                          className="dsm-xdpool-rt-pick"
-                          value={picked}
-                          disabled={busy}
-                          onChange={event => { setPickByLane(prev => ({ ...prev, [platform.owner]: event.target.value })) }}
-                        >
-                          <option value="">{t?.('route.pickModel') ?? 'Pick a model…'}</option>
-                          {choices.map(choice => (
-                            <option key={choice.id} value={bareModelOf(choice)}>{choice.name} — {bareModelOf(choice)}</option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="dsm-btn dsm-btn-outline"
-                          disabled={busy || picked === ''}
-                          onClick={() => {
-                            if (picked === '' || platform.models.includes(picked)) return
-                            patchLane(index, { models: [...platform.models, picked] })
-                            setPickByLane(prev => ({ ...prev, [platform.owner]: '' }))
-                          }}
-                        >
-                          {t?.('route.addModel') ?? 'Add model'}
-                        </button>
-                      </div>}
-                </div>
-              )
-            })}
-          </div>}
-
-      {addable.length === 0
-        ? null
-        : <div className="dsm-xdpool-rt-addrow">
-            <select
-              className="dsm-xdpool-rt-pick"
-              value={pickLane}
-              disabled={busy}
-              onChange={event => { setPickLane(event.target.value) }}
-            >
-              <option value="">{t?.('route.pickPlatform') ?? 'Pick a platform…'}</option>
-              {addable.map(entry => (
-                <option key={entry.owner} value={entry.owner}>
-                  {ownerName(entry.owner, t)}（{entry.count}）
-                </option>
-              ))}
-            </select>
+    <form className="dsm-xdpool-route-form" onSubmit={event => { event.preventDefault(); onSubmit() }}>
+      <fieldset className="dsm-xdpool-rt-editor" disabled={busy}>
+        <div className="dsm-xdpool-rt-editorhead">
+          <span className="pill" title={t?.('route.contextHint')}>
+            {t?.('route.contextPreview', { tokens: windowText }) ?? `Context preview ${windowText} (save to apply)`}
+          </span>
+          <div className="dsm-xdpool-route-switch">
             <button
               type="button"
-              className="dsm-btn dsm-btn-outline"
-              disabled={busy || pickLane === ''}
-              onClick={() => {
-                if (pickLane === '' || used.includes(pickLane)) return
-                commit([...draft.platforms, { owner: pickLane, models: [] }])
-                setPickLane('')
-              }}
+              role="switch"
+              className="sw"
+              aria-checked={draft.enabled}
+              aria-label={t?.('route.enabled') ?? 'Enabled'}
+              onClick={() => { onChange({ enabled: !draft.enabled }) }}
+            />
+            <span>{draft.enabled ? (t?.('route.enabled') ?? 'Enabled') : (t?.('route.chainDisabled') ?? 'Disabled')}</span>
+          </div>
+        </div>
+        <div className="dsm-xdpool-rt-fields">
+          <label className="dsm-xdpool-rt-field">
+            <span>{t?.('route.chainName') ?? 'Chain name'}</span>
+            <input
+              type="text"
+              value={draft.name}
+              placeholder={t?.('route.chainNamePlaceholder') ?? ''}
+              onChange={event => { onChange({ name: event.target.value }) }}
+            />
+          </label>
+          <label className="dsm-xdpool-rt-field">
+            <span>{t?.('route.strategy') ?? 'Strategy'}</span>
+            <select
+              value={draft.strategy}
+              onChange={event => { onChange({ strategy: event.target.value === 'round-robin' ? 'round-robin' : 'fallback' }) }}
             >
-              {t?.('route.addPlatform') ?? 'Add platform'}
-            </button>
-          </div>}
-      {draft.strategy === 'fallback' ? <p className="dsm-xdpool-rt-hint">{t?.('route.platformHint') ?? 'Higher is tried first; the same applies to models inside one platform.'}</p> : null}
-    </div>
+              <option value="fallback">{t?.('route.strategyFallback') ?? 'Fallback'}</option>
+              <option value="round-robin">{t?.('route.strategyRoundRobin') ?? 'Round robin'}</option>
+            </select>
+          </label>
+        </div>
+        <p className="dsm-xdpool-rt-hint">{draft.strategy === 'round-robin'
+          ? (t?.('route.stickyHint') ?? '')
+          : (t?.('route.fallbackHint') ?? 'Each request starts from the first available member.')}</p>
+
+        <p className="dsm-xdpool-rt-hint">{draft.strategy === 'round-robin'
+          ? (t?.('route.platformOrderLru') ?? 'Platform order breaks ties between equally unused routes')
+          : (t?.('route.platformOrder') ?? 'Platform order (higher is tried first)')}</p>
+        {draft.platforms.length === 0
+          ? <p className="dsm-xdpool-rt-warn">{t?.('route.noMembers') ?? 'Add at least one member.'}</p>
+          : <div className="dsm-xdpool-rt-laneboxes">
+              {draft.platforms.map((platform, index) => {
+                const group = { models: platform.models }
+                const choices = candidatesFor(platform.owner, group)
+                const picked = pickByLane[platform.owner] ?? ''
+                return (
+                  <div className="dsm-xdpool-rt-lanebox" key={`${platform.owner}-${index}`}>
+                    <div className="dsm-xdpool-route-laneheader">
+                      <div className="dsm-xdpool-rt-lanebox-head">
+                        <span className="dsm-xdpool-rt-ord">{index + 1}</span>
+                        <ChannelMark owner={platform.owner} name={ownerName(platform.owner, t)} />
+                        <span className="dsm-xdpool-rt-lanebox-name" title={platform.owner}>{ownerName(platform.owner, t)}</span>
+                      </div>
+                      <div className="dsm-xdpool-rt-laneacts">
+                        <button type="button" className="dsm-xdpool-rt-drop" disabled={index === 0} onClick={() => { moveLane(index, -1) }}>
+                          {t?.('route.moveUp') ?? 'Up'}
+                        </button>
+                        <button type="button" className="dsm-xdpool-rt-drop" disabled={index === draft.platforms.length - 1} onClick={() => { moveLane(index, 1) }}>
+                          {t?.('route.moveDown') ?? 'Down'}
+                        </button>
+                        <button type="button" className="dsm-xdpool-rt-drop" onClick={() => { dropLane(index) }}>
+                          {t?.('route.removePlatform') ?? 'Remove'}
+                        </button>
+                      </div>
+                    </div>
+                    {platform.models.length === 0
+                      ? <p className="dsm-xdpool-rt-hint">{t?.('route.platformNoModels') ?? 'No model added to this platform yet.'}</p>
+                      : <ol className="dsm-xdpool-rt-members">
+                          {platform.models.map((model, modelIndex) => {
+                            const fullId = flattenMember(platform.owner, model)
+                            const candidate = candidateById.get(fullId)
+                            return (
+                              <li className="dsm-xdpool-rt-member" key={`${model}-${modelIndex}`}>
+                                <span className="dsm-xdpool-rt-ord">{modelIndex + 1}</span>
+                                <span className="dsm-xdpool-rt-mid" title={fullId}>{model}</span>
+                                {candidate === undefined
+                                  ? <span className="dsm-xdpool-agg-tag dsm-xdpool-rt-mtag" data-tone="busy">
+                                      {t?.('route.unusable') ?? 'Unavailable'}
+                                    </span>
+                                  : <span className="dsm-xdpool-agg-tag dsm-xdpool-rt-mtag" data-tone="ok">
+                                      {compact(candidate.contextWindow)}
+                                    </span>}
+                                <button
+                                  type="button"
+                                  className="dsm-xdpool-rt-drop"
+                                  disabled={modelIndex === 0}
+                                  onClick={() => {
+                                    const next = [...platform.models]
+                                    const [moved] = next.splice(modelIndex, 1)
+                                    if (moved === undefined) return
+                                    next.splice(modelIndex - 1, 0, moved)
+                                    patchLane(index, { models: next })
+                                  }}
+                                >
+                                  {t?.('route.moveUp') ?? 'Up'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dsm-xdpool-rt-drop"
+                                  disabled={modelIndex === platform.models.length - 1}
+                                  onClick={() => {
+                                    const next = [...platform.models]
+                                    const [moved] = next.splice(modelIndex, 1)
+                                    if (moved === undefined) return
+                                    next.splice(modelIndex + 1, 0, moved)
+                                    patchLane(index, { models: next })
+                                  }}
+                                >
+                                  {t?.('route.moveDown') ?? 'Down'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dsm-xdpool-rt-drop"
+                                  onClick={() => { patchLane(index, { models: platform.models.filter(entry => entry !== model) }) }}
+                                >
+                                  {t?.('route.removeMember') ?? 'Remove'}
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ol>}
+                    {/* One picker per platform, and it lists only THAT platform's
+                        models — the grouping is now structural, so a grouped
+                        dropdown would repeat what the card already says. */}
+                    {choices.length === 0
+                      ? null
+                      : <div className="dsm-xdpool-rt-addrow">
+                          <select
+                            className="dsm-xdpool-rt-pick"
+                            value={picked}
+                            disabled={busy}
+                            onChange={event => { setPickByLane(prev => ({ ...prev, [platform.owner]: event.target.value })) }}
+                          >
+                            <option value="">{t?.('route.pickModel') ?? 'Pick a model…'}</option>
+                            {choices.map(choice => (
+                              <option key={choice.id} value={bareModelOf(choice)}>{choice.name} — {bareModelOf(choice)}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="dsm-btn dsm-btn-outline"
+                            disabled={busy || picked === ''}
+                            onClick={() => {
+                              if (picked === '' || platform.models.includes(picked)) return
+                              patchLane(index, { models: [...platform.models, picked] })
+                              setPickByLane(prev => ({ ...prev, [platform.owner]: '' }))
+                            }}
+                          >
+                            {t?.('route.addModel') ?? 'Add model'}
+                          </button>
+                        </div>}
+                  </div>
+                )
+              })}
+            </div>}
+
+        {addable.length === 0
+          ? null
+          : <div className="dsm-xdpool-rt-addrow">
+              <select
+                className="dsm-xdpool-rt-pick"
+                value={pickLane}
+                disabled={busy}
+                onChange={event => { setPickLane(event.target.value) }}
+              >
+                <option value="">{t?.('route.pickPlatform') ?? 'Pick a platform…'}</option>
+                {addable.map(entry => (
+                  <option key={entry.owner} value={entry.owner}>
+                    {ownerName(entry.owner, t)}（{entry.count}）
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="dsm-btn dsm-btn-outline"
+                disabled={busy || pickLane === ''}
+                onClick={() => {
+                  if (pickLane === '' || used.includes(pickLane)) return
+                  commit([...draft.platforms, { owner: pickLane, models: [] }])
+                  setPickLane('')
+                }}
+              >
+                {t?.('route.addPlatform') ?? 'Add platform'}
+              </button>
+            </div>}
+      </fieldset>
+      <div className="dsm-xdpool-route-form-actions">
+        {message === undefined ? null : <span className="dsm-xdpool-panel-error" role="alert">{message}</span>}
+        <button type="button" className="btn" disabled={busy} onClick={onCancel}>
+          {t?.('route.cancel') ?? 'Cancel'}
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={busy || draft.name.trim() === '' || draft.flat.length === 0}>
+          {busy ? (t?.('route.saving') ?? 'Saving…') : (t?.('route.saveChain') ?? 'Save chain')}
+        </button>
+      </div>
+    </form>
   )
 }

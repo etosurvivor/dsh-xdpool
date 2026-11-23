@@ -154,26 +154,38 @@ describe('the page keeps the chain the user typed', () => {
     expect(page).toContain('route.missing')
     expect(page).toContain('candidateById.has(model) === false')
   })
-  it('seeds the drafts from the server before rendering the list', () => {
-    // Without seeding, the panel would show "no chain yet" for a profile that
-    // has three, and the first save would then delete all three.
-    //
-    // The guard must be read-and-set synchronously, BEFORE the state update is
-    // queued. The earlier form — `setDrafts(prev => seeded.current ? prev : …)`
-    // followed by `seeded.current = true` — runs the updater in the commit
-    // phase, by which point the flag is already true, so the updater always
-    // returned `prev` (initially `[]`) and the list rendered empty no matter
-    // what the server said. Locking the shape, not just the flag, is the whole
-    // point: the bug was a guard that looked right in a diff.
-    expect(page).toContain('if (!seeded.current) {')
-    expect(page).toMatch(/if \(!seeded\.current\) \{\s*seeded\.current = true\s*setDrafts\(\(next\.combos \?\? \[\]\)\.map\(draftOf\)\)/u)
-    // No functional updater may gate on `seeded` — that is the failing shape.
-    // Anchored to a line start so the explanatory comment above the guard (which
-    // quotes the old form on purpose) does not trip this.
-    expect(page).not.toMatch(/^\s*setDrafts\(prev => seeded/mu)
+  it('renders the saved rules from the server and preserves a separate editor', () => {
+    expect(page).toContain('status?.combos.map(draftOf)')
+    expect(page).toContain('const latest = await readCombos()')
+    expect(page).toContain('setStatus(returned)')
+    expect(page).toContain('draft={editor.draft}')
   })
-  it('re-reads the drafts from the save response so ids are the server ids', () => {
-    expect(page).toMatch(/setDrafts\(\(next\.combos \?\? \[\]\)\.map\(draftOf\)\)/u)
+
+  it('preserves interleaved channels and offline members when saving another change', async () => {
+    const { draftOf, routeChannelRuns, routeSaveEntry } = await import('../src/client/RoutingPage.tsx')
+    const configuredModels = ['hy3', 'trae:flash', 'codearts:offline', 'glm']
+    const draft = draftOf({
+      id: 'combo:demo',
+      name: 'Demo',
+      models: ['hy3', 'trae:flash', 'glm'],
+      configuredModels,
+      platforms: [{ owner: 'workbuddy', models: ['hy3', 'glm'] }, { owner: 'trae', models: ['trae:flash'] }],
+      missing: ['codearts:offline'],
+      strategy: 'round-robin',
+      stickyLimit: 2,
+      enabled: true,
+      contextWindow: 400_000,
+      supportsImages: false,
+    })
+    expect(routeChannelRuns(draft)).toEqual([
+      { owner: 'workbuddy', count: 1 }, { owner: 'trae', count: 1 },
+      { owner: 'codearts', count: 1 }, { owner: 'workbuddy', count: 1 },
+    ])
+    const update = routeSaveEntry({ ...draft, name: 'Renamed' })
+    expect(update).not.toHaveProperty('platforms')
+    expect(normalizeCombos([update])[0]).toMatchObject({
+      id: 'combo:demo', name: 'Renamed', models: configuredModels, strategy: 'round-robin', stickyLimit: 2,
+    })
   })
 })
 describe('the roster offered to the editor cannot contradict the server', () => {

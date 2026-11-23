@@ -29,6 +29,7 @@
 
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { BrandTile } from './brand-tile.tsx'
+import { ChannelDetailHeader, ChannelDetailStats } from './channel-detail-layout.tsx'
 import { channelIcon, channelInitials } from './channel-icons.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
 import { modelFactsFor, formatModelCapacity, type ModelFacts, baseName, multiplierOf, multiplierTone } from './model-facts.ts'
@@ -1165,7 +1166,7 @@ export interface ManagedPoolRegion {
   readonly accountCount: number
   readonly enabledCount: number
   readonly credits?: number
-  readonly render: () => ReactNode
+  readonly render: (banner: ReactNode) => ReactNode
 }
 
 export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, banner, regions }: {
@@ -2522,8 +2523,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   const managed = regions?.[chosenEntry.channel.id]
   if (managed !== undefined) return <>
     {list}
-    <main className="main dsm-xdpool-cpool" aria-label={chosenEntry.channel.name}>
-      <div className="mbody">{banner}{managed.render()}</div>
+    <main className="main dsm-xdpool-cpool dsm-xdpool-themed-controls dsm-xdpool-workbuddy-detail" aria-label={chosenEntry.channel.name}>
+      {managed.render(banner)}
     </main>
   </>
 
@@ -2622,22 +2623,14 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     <>
     {list}
     <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
-      <header className="mhead">
-        <div className="mhead-title">
-          <span className="mhead-name">{channel.name}</span>
-          <span className="mhead-org">
-            {channel.domain === undefined || channel.domain === '' ? channel.org : `${channel.org} · ${channel.domain}`}
-          </span>
-          {accounts.length > 0
-            ? <span className="pill" data-tone="ok">{t?.('channelpool.stateReady') ?? '已连接'}</span>
-            : <span className="pill">{t?.('channelpool.stateNone') ?? '未登录'}</span>}
-        </div>
-        {onAddAccount === undefined && !canStartLoginInPlace(channel.id) ? null : (
-          <div className="mhead-actions">
-            {/*
-              就地登录：能自己发起的渠道直接在这里开始，不再跳去登录通道。
-              剩下真正做不了的（既没有开窗路由也没有粘贴路由）才回退到跳转。
-            */}
+      <ChannelDetailHeader
+        name={channel.name}
+        org={channel.domain ? `${channel.org} · ${channel.domain}` : channel.org}
+        state={accounts.length > 0
+          ? (t?.('channelpool.stateReady') ?? '已连接')
+          : (t?.('channelpool.stateNone') ?? '未登录')}
+        tone={accounts.length > 0 ? 'ok' : undefined}
+        actions={onAddAccount === undefined && !canStartLoginInPlace(channel.id) ? null : (
             <button
               type="button"
               className="btn btn-primary"
@@ -2654,9 +2647,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                 ? '等待登录…'
                 : '添加账号'}
             </button>
-          </div>
         )}
-      </header>
+      />
 
       <div className="mbody">
         {banner}
@@ -2768,30 +2760,13 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             </div>
           </div>
         ) : (
-        <div className="kpis" style={{
-          gridTemplateColumns: `repeat(${channel.credits === undefined ? '2' : '3'},minmax(0,1fr))`,
-        }}>
-          <div className="kpi">
-            <span className="kpi-k">{t?.('channelpool.statAccounts') ?? '账号'}</span>
-            <span className="kpi-v num">{String(enabledAccounts.length)}</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-k">{t?.('channelpool.statModels') ?? '模型'}</span>
-            <span className="kpi-v num">
-              {String(modelsEnabled)}
-              <span className="kpi-u">/{String(models.length)}</span>
-            </span>
-          </div>
-          {channel.credits === undefined ? null : (
-            <div className="kpi">
-              <span className="kpi-k">{t?.('channelpool.statCredit') ?? '剩余积分'}</span>
-              <span className="kpi-v num">
-                {chosenCredit}
-                <span className="kpi-u">{unit}</span>
-              </span>
-            </div>
-          )}
-        </div>
+          <ChannelDetailStats stats={[
+            { label: t?.('channelpool.statAccounts') ?? '账号', value: String(enabledAccounts.length) },
+            { label: t?.('channelpool.statModels') ?? '模型', value: String(modelsEnabled), unit: `/${String(models.length)}` },
+            ...(channel.credits === undefined ? [] : [{
+              label: t?.('channelpool.statCredit') ?? '剩余积分', value: chosenCredit, unit,
+            }]),
+          ]} />
         )}
 
         {/* policies：账号使用方式（真的写进后端 channels/usage）+ 积分自动化 */}

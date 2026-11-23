@@ -51,24 +51,53 @@ export const THEMED_CONTROLS_CSS = `
   opacity: .48;
   cursor: default;
 }
-/* The right-hand pane already provides the surface and spacing. */
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-region {
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  overflow: visible;
-  animation: none;
+/* WorkBuddy uses the channel page's layout and keeps its own account controls. */
+.app .dsm-xdpool-workbuddy-detail .mhead-title { align-items: center; }
+.app .dsm-xdpool-workbuddy-detail .mhead-title .ch-logo {
+  flex-shrink: 0;
 }
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-region::before { content: none; }
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-account { display: flex; flex-direction: column; min-width: 0; }
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-region-pane:not([hidden]) { display: grid; gap: 10px; }
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-account-head,
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-account-meta,
-.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-region-seg { flex-wrap: wrap; }
+.app .dsm-xdpool-workbuddy-detail .sec-title { margin: 0; }
+.app .dsm-xdpool-workbuddy-detail .policy-v,
+.app .dsm-xdpool-workbuddy-detail .seg,
+.app .dsm-xdpool-workbuddy-detail .acct-more {
+  flex-wrap: wrap;
+}
+.app .dsm-xdpool-workbuddy-detail .accts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  align-items: start;
+}
+.app .dsm-xdpool-workbuddy-detail .acct[data-serving="true"] {
+  border-color: var(--accent-line);
+}
+.app .dsm-xdpool-workbuddy-detail .acct[data-off="true"] { opacity: .65; }
+.app .dsm-xdpool-workbuddy-detail .acct-total {
+  flex-wrap: wrap;
+}
+.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-checkin {
+  flex-wrap: wrap;
+}
+.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-workbuddy-account-detail[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.app .dsm-xdpool-workbuddy-detail .dsm-xdpool-workbuddy-account-detail[open] > summary {
+  align-self: flex-start;
+  margin: 0;
+}
+.app .dsm-xdpool-workbuddy-models {
+  max-height: 28rem;
+  overflow-y: auto;
+}
+.app .dsm-xdpool-workbuddy-model .model-side { flex-wrap: wrap; }
+.app .dsm-xdpool-workbuddy-model .model-mult { overflow-wrap: anywhere; }
+.app .dsm-xdpool-workbuddy-model > .dsm-xdpool-mfacts {
+  grid-column: 2 / -1;
+}
+.app .dsm-xdpool-workbuddy-model[data-off="true"] .ctx-select {
+  opacity: 1;
+  pointer-events: auto;
+}
 .app .dsm-xdpool-themed-controls .dsm-xdpool-rt-row,
 .app .dsm-xdpool-themed-controls .dsm-xdpool-rt-editor {
   background: var(--surface);

@@ -41,7 +41,13 @@ describe('one page, fed by data', () => {
   it('renders WorkBuddy management through the selected channel slot', () => {
     expect(pool).toContain('regions={regionViews}')
     expect(channels).toContain('regions?.[chosenEntry.channel.id]')
-    expect(channels).toContain('{managed.render()}')
+    expect(channels).toContain('{managed.render(banner)}')
+    for (const component of ['<ChannelDetailHeader', '<ChannelDetailStats']) {
+      expect(pool).toContain(component)
+      expect(channels).toContain(component)
+    }
+    expect(pool).not.toContain('<RegionCardTrigger')
+    expect(pool).toContain('className="acct-detail dsm-xdpool-workbuddy-account-detail"')
   })
 
   it('collapses no section', () => {

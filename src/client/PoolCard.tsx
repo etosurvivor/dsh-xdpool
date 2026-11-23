@@ -13,8 +13,8 @@
  *
  * @module dsh-xdpool/client/PoolCard
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { createElement as h } from 'react'
 import { SIDEBAR_ROW_FIELD, readSidebarRow } from './sidebar-row.ts'
 import { DIST_OPTIONS, distHint, distLabel } from './distribution.ts'
@@ -54,9 +54,9 @@ import { ChannelsPage } from './ChannelsPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
 import { DoubaoPage } from './DoubaoPage.tsx'
-import { RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
+import { RegionCardTile, REGION_CHANNEL_BY_REGION } from './region-card.tsx'
 import type { RegionCardState } from './region-card.tsx'
-import { REGION_CHANNEL_BY_REGION } from './region-card.tsx'
+import { ChannelDetailHeader, ChannelDetailStats } from './channel-detail-layout.tsx'
 import { POOL_CHANNELS_PATH } from '../status-paths.ts'
 import { isFreeNow, promoStatusFor } from '../promo.ts'
 import { badgeLabels, freeBadgeKind } from '../badges.ts'
@@ -470,56 +470,6 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
   const [statusByRegion, setStatusByRegion] = useState<
     Partial<Record<PoolRegion, PoolWebStatus>>
   >({})
-  /**
-   * Which disclosure panes are open, keyed by pane id.
-   *
-   * A map rather than one boolean per pane because there are four per lane and
-   * they are independent: opening the domestic account list must not close the
-   * international model list, and the ids are already unique per lane.
-   *
-   * All panes start closed. A card that arrives with a 200-row account list
-   * already expanded is a wall of text where the user asked for a summary, and
-   * the disclosure is one click away.
-   */
-  /**
-   * Which disclosure pane is open, keyed by pane id.
-   *
-   * ACCORDION WITHIN A CARD: opening one pane closes the others of the SAME
-   * card. The panes are tall — the account list is one row per account and the
-   * model list is one card per model — so two open at once means the second one
-   * is off-screen below the first, and the user who just clicked "Models"
-   * sees nothing happen (reported as "点了咋没起作用，实际都续在后面").
-   *
-   * Cross-CARD independence is kept: the pane ids carry the region, so opening
-   * the domestic model list must not close the international one. Collapsing is
-   * scoped to the prefix before the last separator.
-   *
-   * All panes start closed: a card that arrives with a 200-row account list
-   * already expanded is a wall of text where the user asked for a summary.
-   */
-  const [openedPanes, setOpenedPanes] = useState<Record<string, boolean>>({})
-  const setPane = (paneId: string, open: boolean): void => {
-    setOpenedPanes(prev => {
-      // Closing: only this pane changes.
-      if (open === false) {
-        return prev[paneId] === false ? prev : { ...prev, [paneId]: false }
-      }
-      // Opening: this pane opens and its SIBLINGS on the same card close.
-      //
-      // The card a pane belongs to is everything up to the LAST "-": the ids are
-      // `dsm-xdpool-${region}-${pane}`. Derived from the id rather than passed in
-      // so a new pane cannot forget to declare its card and end up closing
-      // nothing — or, worse, closing the other lane's.
-      const cardPrefix = paneId.slice(0, paneId.lastIndexOf('-'))
-      const next: Record<string, boolean> = {}
-      for (const [id, value] of Object.entries(prev)) {
-        if (id !== paneId && value === true && id.startsWith(`${cardPrefix}-`)) continue
-        next[id] = value
-      }
-      next[paneId] = true
-      return next
-    })
-  }
   const [error, setError] = useState<string | undefined>(undefined)
   /**
    * The scan-login roster, read only for the two lanes' own branding.
@@ -603,16 +553,8 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
    * drops it back to the copy the server last reported.
    */
   const [draftByRegion, setDraftByRegion] = useState<Partial<Record<PoolRegion, Record<string, ModelDraftEntry>>>>({})
-  /**
-   * Whether a region's model pane is showing the WHOLE roster.
-   *
-   * Per region, and default off, because the pane opens on a card the user
-   * scrolled to reach: thirteen full rows of mostly-disabled models pushed
-   * everything else a screen and a half further down (the reported "无限往下
-   * 续"). The enabled rows are what "my models" means; the rest are one click
-   * away and the button says how many there are.
-   */
   const [showAllModels, setShowAllModels] = useState<Partial<Record<PoolRegion, boolean>>>({})
+  const [modelQueries, setModelQueries] = useState<Partial<Record<PoolRegion, string>>>({})
   /**
    * The draft one region card is holding, if it holds any.
    *
@@ -1500,7 +1442,8 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       models,
       modelState,
       activeAccount,
-      automation: region === 'cn' ? here?.automation : undefined,      automationTotals: automationTotalsOf(here),
+      automation: region === 'cn' ? here?.automation : undefined,
+      automationTotals: automationTotalsOf(here),
       /** 'ok' also covers "no accounts yet": a lane with nothing to serve is
           healthy as a lane, it simply has no roster. Only an unreadable
           document is an error, so the pill never claims a fault that is really
@@ -1511,278 +1454,255 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
     }
   }
   // WorkBuddy has its own account store. Reuse its controls in the selected detail column.
-  const renderRegion = (region: PoolRegion) => {
+  const renderRegion = (region: PoolRegion, banner: ReactNode) => {
     const card = cardOf(region)
-    const accountsPaneId = `dsm-xdpool-${region}-accounts`
-    const modelsPaneId = `dsm-xdpool-${region}-models`
-    const distPaneId = `dsm-xdpool-${region}-dist`
-    const autoPaneId = `dsm-xdpool-${region}-auto`
-    const accountsOpen = openedPanes[accountsPaneId] !== false
-    const modelsOpen = openedPanes[modelsPaneId] === true
-    const distOpen = openedPanes[distPaneId] === true
-    const autoOpen = openedPanes[autoPaneId] === true
-    const models = card.models
-    const creditLeft = creditLeftOf(card.status)
-    /*
-     * Narrowed into locals instead of read off `card` in the JSX
-     * below. TypeScript's control-flow analysis tracks a `const`
-     * but forgets a property, so `card.automation.enabled` inside
-     * an onClick closure would still be "possibly undefined" even
-     * three levels below a guard that proved it.
-     */
-    const automation = card.automation
-    const here = card.status
+    const { automation, models, status: here } = card
+    const totals = card.automationTotals
+    const hasEarnings = [totals.credit, totals.checkinCredit, totals.bonusCredit,
+      totals.travelCredit, totals.compensationCredit].some(credit => credit > 0)
+    const distribution = here?.distribution ?? 'priority'
+    const query = modelQueries[region] ?? ''
+    const search = query.trim().toLowerCase()
+    const enabledModels = models.filter(model => card.modelState.draft[model.id]?.enabled ?? model.enabled)
+    const hiddenModels = models.length - enabledModels.length
+    const visibleModels = search !== ''
+      ? models.filter(model => model.id.toLowerCase().includes(search) || model.name.toLowerCase().includes(search))
+      : showAllModels[region] === true ? models : enabledModels
+
     return (
-      <article
-        key={region}
-        className="dsm-xdpool-region dsm-xdpool-region-in"
-        data-region={region}
-        data-state={card.cardState}
-        style={regionCardStyle(region) as Record<string, string>}
-      >
-        <div className="dsm-xdpool-region-head">
-          <RegionCardTile region={region} />
-          <div className="dsm-xdpool-region-titles">
-            <h3 className="dsm-xdpool-region-title">{card.brandName}</h3>
-            <p className="dsm-xdpool-region-sub">{card.brandSub}</p>
-          </div>
-          <span className="dsm-xdpool-region-state">{card.stateLabel}</span>
-        </div>
-        <p className="dsm-xdpool-region-note">{card.brandNote}</p>
-        {/*
-          * Numbers first, label after — the order the reference
-          * build reads them in, and the order a user compares two
-          * lanes in. These were three sunken tiles until this row
-          * went inline: three boxes to say three numbers made the
-          * card taller than the thing it was describing, and the
-          * numbers were the smallest text on it.
-          */}
-        <div className="dsm-xdpool-region-stats">
-          <span className="dsm-xdpool-region-stat">
-            <span className="dsm-xdpool-region-label">
-              {t?.('row.regionStatAccounts') ?? 'accounts'}
-            </span>{' '}
-            <b className="dsm-xdpool-region-num">{card.accountCount === 0 ? '–' : String(card.accountCount)}</b>
-          </span>
-          <span className="dsm-xdpool-region-stat">
-            <span className="dsm-xdpool-region-label">
-              {t?.('row.regionStatModels') ?? 'models'}
-            </span>{' '}
-            <b className="dsm-xdpool-region-num">{models.length === 0 ? '–' : `${card.modelState.enabled}/${models.length}`}</b>
-          </span>
-          <span className="dsm-xdpool-region-stat">
-            <span className="dsm-xdpool-region-label">
-              {t?.('row.regionStatCredit') ?? 'credit left'}
-            </span>{' '}
-            <b className="dsm-xdpool-region-num" data-tone="quiet">
-              {creditLeft ?? '–'}
-            </b>
-          </span>
-        </div>
-        <div className="dsm-xdpool-region-actions">
-          <div className="dsm-xdpool-region-btns">
-            <button
-              type="button"
-              className="dsm-btn dsm-btn-outline dsm-xdpool-region-btn"
-              disabled={busyRegion !== undefined}
-              aria-busy={busyRegion === region}
-              onClick={() => { void rescan(region) }}
-            >
-              {busyRegion === region
-                ? (t?.('row.accountsScanning') ?? 'Detecting…')
-                : (t?.('row.accountsRescan') ?? 'Detect accounts again')}
-            </button>
-            <button
-              type="button"
-              className="dsm-btn dsm-btn-outline dsm-xdpool-region-btn"
-              disabled={cooldownBusyRegion !== undefined || card.cooling === 0}
-              aria-busy={cooldownBusyRegion === region}
-              onClick={() => { void resetCooldowns(region) }}
-            >
-              {cooldownBusyRegion === region
-                ? (t?.('row.resetCooldownsBusy') ?? 'Clearing…')
-                : (t?.('row.resetCooldowns') ?? 'Clear all cooldowns')}
-            </button>
-            <button
-              type="button"
-              className="dsm-btn dsm-btn-outline dsm-xdpool-region-btn"
-              disabled={catalogBusyRegion !== undefined}
-              aria-busy={catalogBusyRegion === region}
-              onClick={() => { void refreshCatalog(region) }}
-              title={t?.('row.catalogRefreshHint') ?? 'Fetch the model list again from WorkBuddy'}
-            >
-              {catalogBusyRegion === region
-                ? (t?.('row.catalogRefreshing') ?? 'Fetching…')
-                : (t?.('row.catalogRefresh') ?? 'Refresh models')}
-            </button>
-          </div>
-          <div className="dsm-xdpool-region-seg">
-            <RegionCardTrigger
-              controls={accountsPaneId}
-              open={accountsOpen}
-              label={t?.('row.regionOpenAccounts') ?? `Open the ${card.regionLabel} account list`}
-              glyph="▶"
-              text={t?.('row.accountsTitle') ?? 'Accounts'}
-              count={card.accountCount === 0 ? undefined : String(card.accountCount)}
-              onToggle={() => { setPane(accountsPaneId, !accountsOpen) }}
-            />
-            <RegionCardTrigger
-              controls={modelsPaneId}
-              open={modelsOpen}
-              label={t?.('row.regionOpenModels') ?? `Open the ${card.regionLabel} model list`}
-              glyph="▸"
-              text={t?.('row.modelsTitle') ?? 'Models'}
-              count={models.length === 0 ? undefined : String(models.length)}
-              onToggle={() => { setPane(modelsPaneId, !modelsOpen) }}
-            />
-          </div>
-        </div>
-        {region === 'cn'
-          ? <div className="dsm-xdpool-region-cntools">
-              <button
-                type="button"
-                className="dsm-xdpool-region-tool"
-                aria-expanded={distOpen}
-                aria-controls={distPaneId}
-                onClick={() => { setPane(distPaneId, !distOpen) }}
-              >
-                <span className="dsm-xdpool-region-tool-caret" aria-hidden="true">▸</span>
-                <span>{t?.('row.distTitle') ?? 'Account usage'}</span>
-                <span className="dsm-xdpool-region-tool-value">
-                  {distLabel(card.status?.distribution ?? 'priority', t)}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="dsm-xdpool-region-tool"
-                aria-expanded={autoOpen}
-                aria-controls={autoPaneId}
-                onClick={() => { setPane(autoPaneId, !autoOpen) }}
-              >
-                <span className="dsm-xdpool-region-tool-caret" aria-hidden="true">▸</span>
-                <span>{t?.('row.autoTitle') ?? 'Automation'}</span>
-                <span className="dsm-xdpool-region-tool-value">
-                  {card.automation === undefined
-                    ? '–'
-                    : card.automation.enabled
-                      ? (t?.('row.autoOn') ?? 'On')
-                      : (t?.('row.autoOff') ?? 'Off')}
-                </span>
-              </button>
-            </div>
-          : null}
-        <RegionCardPane id={accountsPaneId} open={accountsOpen}>
-          {card.accountCount === 0 && card.status !== undefined
-            ? <div className="dsm-xdpool-region-empty">
-                <p className="dsm-xdpool-empty-title">
-                  {t?.('row.regionEmptyTitle', { region: card.regionLabel })
-                    ?? t?.('row.regionEmpty') ?? 'No account yet'}
-                </p>
-                <div className="dsm-xdpool-empty-steps">
-                  <p className="dsm-xdpool-empty-steps-title">
-                    {t?.('row.regionHowToTitle', { region: card.regionLabel })
-                      ?? `How to sign in to the ${card.regionLabel} version`}
-                  </p>
-                  <ol className="dsm-xdpool-empty-list">
-                    <li>{t?.('row.regionHowTo1') ?? ''}</li>
-                    <li>{t?.('row.regionHowTo2') ?? ''}</li>
-                    <li>{t?.('row.regionHowTo3') ?? ''}</li>
-                    <li>{t?.('row.regionHowTo4') ?? ''}</li>
-                  </ol>
-                </div>
-                <p className="dsm-xdpool-empty-note">
-                  {t?.('row.regionHowToNote') ?? ''}
-                </p>
-              </div>
-            : card.accountCount === 0
-              ? null
-              : <>
-                  {/*
-                    Which account is serving used to be its own green
-                    strip above the list — a fact about one row, drawn
-                    where a summary of all of them would go, so the
-                    eye had to hunt for the row it belonged to. The
-                    marker now sits on the serving row itself.
-                  */}
-                  {card.status?.accounts.map(account => (
-                    <AccountBlock
-                      key={account.id}
-                      account={account}
-                      serving={card.activeAccount?.id === account.id}
-                      models={card.models}
-                      {...checkinBusyId === undefined ? {} : { checkinBusyId }}
-                      onClaimCheckin={(accountId) => { void claimCheckin(region, accountId) }}
-                      onSaveCreditReserve={(accountId, reserve) => saveCreditReserve(region, accountId, reserve)}
-                      onToggleDisabled={(accountId, disabled) => { void toggleAccountDisabled(region, accountId, disabled) }}
-                      onIgnoreAccount={(accountId) => { void setAccountIgnored(region, accountId, true) }}
-                      onPreferAccount={(accountId) => { void setPreferredAccount(region, accountId) }}
-                      {...accountBusyId === undefined ? {} : { accountBusyId }}
-                      t={t}
-                    />
+      <div key={region} className="dsm-xdpool-workbuddy-content">
+        <style>{POOL_CARD_CSS + THEMED_CONTROLS_CSS}</style>
+        <ChannelDetailHeader
+          name={card.brandName}
+          org={card.brandSub}
+          state={card.stateLabel}
+          tone={card.cardState === 'cooling' ? (card.accountCount > 0 ? 'warn' : undefined)
+            : card.cardState === 'error' ? 'err' : 'ok'}
+          icon={<RegionCardTile region={region} />}
+        />
+        <div className="mbody">
+          {banner}
+          <p className="note">{card.brandNote}</p>
+          <ChannelDetailStats stats={[
+            { label: t?.('channelpool.statAccounts') ?? 'Accounts', value: here === undefined ? '—' : card.accountCount },
+            { label: t?.('channelpool.statModels') ?? 'Models', value: card.modelState.enabled, unit: `/${models.length}` },
+            { label: t?.('channelpool.statCredit') ?? 'Credit left', value: creditLeftOf(here) ?? '—' },
+          ]} />
+
+          {region !== 'cn' || here === undefined ? null : (
+            <div className="policies">
+              <div className="policy">
+                <span className="policy-k">{t?.('row.distTitle') ?? 'Account usage'}</span>
+                <div className="seg" role="group" aria-label={t?.('row.distTitle') ?? 'Account usage'}>
+                  {DIST_OPTIONS.map(option => (
+                    <button
+                      key={option}
+                      type="button"
+                      aria-pressed={distribution === option}
+                      title={distHint(option, t)}
+                      disabled={!card.modelState.editable}
+                      onClick={() => { void setDistribution(region, option) }}
+                    >
+                      {distLabel(option, t)}
+                    </button>
                   ))}
-                </>}
-          {card.status?.skippedFiles === undefined || card.status.skippedFiles.length === 0
-            ? null
-            : <div className="dsm-xdpool-skipped">
-                <p className="dsm-xdpool-skipped-summary">
-                  {t?.('row.skippedFiles', { count: card.status.skippedFiles.length })
-                    ?? `${card.status.skippedFiles.length} credential file(s) could not be read`}
-                </p>
-                {card.status.skippedFiles.slice(0, 4).map(entry => (
-                  <p key={entry.file} className="dsm-xdpool-skipped-row">
-                    <span className="dsm-xdpool-skipped-file">{entry.file}</span>
-                    <span className="dsm-xdpool-skipped-reason">
-                      {entry.reason === 'encrypted'
-                        ? (t?.('row.skippedEncrypted') ?? 'encrypted — start WorkBuddy once')
-                        : entry.reason === 'expired'
-                          // A real credential whose 30-day refresh window has
-                          // closed. Saying "not a credential file" here sends
-                          // the reader looking for a format problem that does
-                          // not exist.
-                          ? (t?.('row.skippedExpired') ?? 'expired — sign in again, or delete it')
-                          : entry.reason === 'unreadable'
-                            ? (t?.('row.skippedUnreadable') ?? 'file could not be read')
-                            : (t?.('row.skippedMalformed') ?? 'not a credential file')}
-                    </span>
-                  </p>
-                ))}
-              </div>}
-          {(card.status?.ignored.length ?? 0) > 0
-            ? <div className="dsm-xdpool-ignored">
-                <p className="dsm-xdpool-ignored-summary">
-                  {t?.('row.ignoredSummary', { count: card.status?.ignored.length ?? 0 })
-                    ?? `${card.status?.ignored.length ?? 0} account(s) no longer in the pool`}
-                </p>
-                {card.status?.ignored.map(entry => (
-                  <div key={entry.id} className="dsm-xdpool-ignored-row">
-                    <span className="dsm-xdpool-ignored-label">{entry.label}</span>
+                </div>
+                <span className="policy-hint">{distHint(distribution, t)}</span>
+              </div>
+              {automation === undefined ? null : (
+                <div className="policy">
+                  <span className="policy-k">{t?.('row.autoTitle') ?? 'Automation'}</span>
+                  <div className="policy-v">
                     <button
                       type="button"
-                      className="dsm-xdpool-ignored-restore"
-                      title={t?.('row.ignoredRestoreHint') ?? 'Put this account back into the pool'}
-                      disabled={accountBusyId === entry.id}
-                      onClick={() => { void setAccountIgnored(region, entry.id, false) }}
-                    >
-                      {t?.('row.ignoredRestore') ?? 'Restore'}
-                    </button>
+                      role="switch"
+                      className="sw"
+                      aria-checked={automation.enabled}
+                      aria-label={t?.('row.autoTitle') ?? 'Automation'}
+                      disabled={!settingsWritable || automationBusyRegion !== undefined}
+                      onClick={() => { void setAutomationEnabled(region, !automation.enabled) }}
+                    />
+                    <span>{automationBusyRegion === region
+                      ? (t?.('row.autoBusy') ?? 'Saving…')
+                      : automation.enabled ? (t?.('row.autoOn') ?? 'On') : (t?.('row.autoOff') ?? 'Off')}</span>
+                    {automation.enabled ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={automationRun !== undefined}
+                        onClick={() => { void runAutomationJob(region) }}
+                      >
+                        {automationRun !== undefined
+                          ? (t?.('row.autoRunning') ?? 'Running…')
+                          : (t?.('row.autoRunAll') ?? 'Run all now')}
+                      </button>
+                    ) : null}
                   </div>
-                ))}
+                  <span className="policy-hint">{automation.enabled
+                    ? (t?.('row.autoHintOn') ?? 'Checks in and collects rewards in the background.')
+                    : (t?.('row.autoHintOff') ?? 'Automation is off.')}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <section className="sec" aria-labelledby={`workbuddy-${region}-accounts`}>
+            <div className="sec-head">
+              <h3 className="sec-title" id={`workbuddy-${region}-accounts`}>{t?.('channelpool.accountsTitle') ?? 'Accounts'}</h3>
+              <span className="sec-n num">{card.accountCount}</span>
+              <div className="sec-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyRegion !== undefined}
+                  aria-busy={busyRegion === region}
+                  onClick={() => { void rescan(region) }}
+                >
+                  {busyRegion === region
+                    ? (t?.('row.accountsScanning') ?? 'Detecting…')
+                    : (t?.('row.accountsRescan') ?? 'Detect accounts again')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={cooldownBusyRegion !== undefined || card.cooling === 0}
+                  aria-busy={cooldownBusyRegion === region}
+                  onClick={() => { void resetCooldowns(region) }}
+                >
+                  {cooldownBusyRegion === region
+                    ? (t?.('row.resetCooldownsBusy') ?? 'Clearing…')
+                    : (t?.('row.resetCooldowns') ?? 'Clear all cooldowns')}
+                </button>
               </div>
-            : null}
-        </RegionCardPane>
-        <RegionCardPane id={modelsPaneId} open={modelsOpen}>
-          {models.length === 0
-            ? <p className="dsm-xdpool-region-empty">
-                {t?.('row.regionNoModels') ?? 'No model published by this gateway yet.'}
-              </p>
-            : <>
-                <div className="dsm-xdpool-region-pane-head">
-                  <span className="dsm-xdpool-region-pane-title">
-                    {t?.('row.modelsEnabledCount', {
-                      enabled: card.modelState.enabled,
-                      total: models.length,
-                    }) ?? `${card.modelState.enabled} / ${models.length} enabled`}
-                  </span>
+            </div>
+            {card.accountCount === 0 && card.status !== undefined
+              ? <div className="dsm-xdpool-region-empty">
+                  <p className="dsm-xdpool-empty-title">
+                    {t?.('row.regionEmptyTitle', { region: card.regionLabel })
+                      ?? t?.('row.regionEmpty') ?? 'No account yet'}
+                  </p>
+                  <div className="dsm-xdpool-empty-steps">
+                    <p className="dsm-xdpool-empty-steps-title">
+                      {t?.('row.regionHowToTitle', { region: card.regionLabel })
+                        ?? `How to sign in to the ${card.regionLabel} version`}
+                    </p>
+                    <ol className="dsm-xdpool-empty-list">
+                      <li>{t?.('row.regionHowTo1') ?? ''}</li>
+                      <li>{t?.('row.regionHowTo2') ?? ''}</li>
+                      <li>{t?.('row.regionHowTo3') ?? ''}</li>
+                      <li>{t?.('row.regionHowTo4') ?? ''}</li>
+                    </ol>
+                  </div>
+                  <p className="dsm-xdpool-empty-note">
+                    {t?.('row.regionHowToNote') ?? ''}
+                  </p>
+                </div>
+              : card.accountCount === 0
+                ? null
+                : <div className="accts">
+                    {card.status?.accounts.map(account => (
+                      <AccountBlock
+                        key={account.id}
+                        account={account}
+                        serving={card.activeAccount?.id === account.id}
+                        models={card.models}
+                        {...checkinBusyId === undefined ? {} : { checkinBusyId }}
+                        onClaimCheckin={(accountId) => { void claimCheckin(region, accountId) }}
+                        onSaveCreditReserve={(accountId, reserve) => saveCreditReserve(region, accountId, reserve)}
+                        onToggleDisabled={(accountId, disabled) => { void toggleAccountDisabled(region, accountId, disabled) }}
+                        onIgnoreAccount={(accountId) => { void setAccountIgnored(region, accountId, true) }}
+                        onPreferAccount={(accountId) => { void setPreferredAccount(region, accountId) }}
+                        {...accountBusyId === undefined ? {} : { accountBusyId }}
+                        t={t}
+                      />
+                    ))}
+                  </div>}
+            {card.status?.skippedFiles === undefined || card.status.skippedFiles.length === 0
+              ? null
+              : <div className="dsm-xdpool-skipped">
+                  <p className="dsm-xdpool-skipped-summary">
+                    {t?.('row.skippedFiles', { count: card.status.skippedFiles.length })
+                      ?? `${card.status.skippedFiles.length} credential file(s) could not be read`}
+                  </p>
+                  {card.status.skippedFiles.slice(0, 4).map(entry => (
+                    <p key={entry.file} className="dsm-xdpool-skipped-row">
+                      <span className="dsm-xdpool-skipped-file">{entry.file}</span>
+                      <span className="dsm-xdpool-skipped-reason">
+                        {entry.reason === 'encrypted'
+                          ? (t?.('row.skippedEncrypted') ?? 'encrypted — start WorkBuddy once')
+                          : entry.reason === 'expired'
+                            // A real credential whose 30-day refresh window has
+                            // closed. Saying "not a credential file" here sends
+                            // the reader looking for a format problem that does
+                            // not exist.
+                            ? (t?.('row.skippedExpired') ?? 'expired — sign in again, or delete it')
+                            : entry.reason === 'unreadable'
+                              ? (t?.('row.skippedUnreadable') ?? 'file could not be read')
+                              : (t?.('row.skippedMalformed') ?? 'not a credential file')}
+                      </span>
+                    </p>
+                  ))}
+                </div>}
+            {(card.status?.ignored.length ?? 0) > 0
+              ? <div className="dsm-xdpool-ignored">
+                  <p className="dsm-xdpool-ignored-summary">
+                    {t?.('row.ignoredSummary', { count: card.status?.ignored.length ?? 0 })
+                      ?? `${card.status?.ignored.length ?? 0} account(s) no longer in the pool`}
+                  </p>
+                  {card.status?.ignored.map(entry => (
+                    <div key={entry.id} className="dsm-xdpool-ignored-row">
+                      <span className="dsm-xdpool-ignored-label">{entry.label}</span>
+                      <button
+                        type="button"
+                        className="dsm-xdpool-ignored-restore"
+                        title={t?.('row.ignoredRestoreHint') ?? 'Put this account back into the pool'}
+                        disabled={accountBusyId === entry.id}
+                        onClick={() => { void setAccountIgnored(region, entry.id, false) }}
+                      >
+                        {t?.('row.ignoredRestore') ?? 'Restore'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              : null}
+          </section>
+
+          <section className="sec" aria-labelledby={`workbuddy-${region}-models`}>
+            <div className="sec-head">
+              <h3 className="sec-title" id={`workbuddy-${region}-models`}>{t?.('channelpool.modelsTitle') ?? 'Models'}</h3>
+              <span className="sec-n num">{card.modelState.enabled}/{models.length}</span>
+              <div className="sec-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={catalogBusyRegion !== undefined}
+                  aria-busy={catalogBusyRegion === region}
+                  onClick={() => { void refreshCatalog(region) }}
+                  title={t?.('row.catalogRefreshHint') ?? 'Fetch the model list again from WorkBuddy'}
+                >
+                  {catalogBusyRegion === region
+                    ? (t?.('row.catalogRefreshing') ?? 'Fetching…')
+                    : (t?.('row.catalogRefresh') ?? 'Refresh models')}
+                </button>
+                {models.length === 0 ? null : (
+                  <input
+                    type="search"
+                    className="search"
+                    value={query}
+                    placeholder={t?.('channelpool.searchModels') ?? 'Search models'}
+                    aria-label={t?.('channelpool.searchModels') ?? 'Search models'}
+                    onChange={event => {
+                      const value = event.currentTarget.value
+                      setModelQueries(prev => ({ ...prev, [region]: value }))
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+            {models.length === 0
+              ? <p className="note">{t?.('row.regionNoModels') ?? 'No model published by this gateway yet.'}</p>
+              : <>
+                <div className="sec-head">
                   {/*
                     The saved selection is intact; this roster is
                     shorter. Saying so is the difference between
@@ -1800,7 +1720,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                       }) ?? `${card.modelState.missing.length} saved model(s) not offered right now`}
                     </span>
                   )}
-                  <div className="dsm-xdpool-models-actions">
+                  <div className="sec-actions">
                     {card.status?.catalogSource !== 'fallback'
                       ? null
                       : <span
@@ -1811,7 +1731,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                         </span>}
                     <button
                       type="button"
-                      className="dsm-btn dsm-btn-outline"
+                      className="btn"
                       disabled={!card.modelState.dirty}
                       onClick={() => { discardModels(region) }}
                     >
@@ -1819,7 +1739,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                     </button>
                     <button
                       type="button"
-                      className="dsm-btn dsm-btn-primary"
+                      className="btn btn-primary"
                       disabled={!card.modelState.dirty || card.modelState.enabled === 0}
                       onClick={() => { void saveModels(region) }}
                     >
@@ -1829,265 +1749,160 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                     </button>
                   </div>
                 </div>
-                <div className="dsm-xdpool-model-list">
-                  {/*
-                    Collapsed to the ENABLED rows by default.
-
-                    The roster is 14–16 models per region and every
-                    row is a full card, so opening "Models" used to
-                    add a screen and a half of scroll to a panel the
-                    user had just scrolled to reach — the reported
-                    "无限往下续". The rows that matter when you open
-                    this pane are the ones you turned on; the rest
-                    are what you came to browse, and one click away
-                    is close enough for them.
-
-                    Ordering is preserved, so collapsing cannot
-                    reorder what the user sees when they expand.
-                  */}
-                  {(showAllModels[region] === true
-                    ? [...models]
-                    : models.filter(model => card.modelState.draft[model.id]?.enabled ?? model.enabled)
-                  )
-                    .sort((a, b) => Number(isFreeNow(b, now, region)) - Number(isFreeNow(a, now, region)))
-                    .map(model => (
-                      <ModelRow
-                        key={model.id}
-                        model={model}
-                        region={region}
-                        paidTwin={paidAlternativeFor(model, models)}
-                        t={t}
-                        draft={card.modelState.draft[model.id] ?? { enabled: model.enabled, images: model.supportsImages }}
-                        editable={card.modelState.editable}
-                        onToggle={(id) => { toggleModel(region, id) }}
-                        onToggleImage={(id) => { toggleModelImage(region, id) }}
-                        onBudget={(id, budget) => { setModelBudget(region, id, budget) }}
-                        onTest={() => { void testModel(XDPOOL_REGION_PROVIDER[region], model.id) }}
-                        probe={probes[model.id]}
-                        probing={probingModel === model.id}
-                      />
-                    ))}
-                </div>
-                {/*
-                  One control for the rest. The count is the point:
-                  "show the other 9" tells the reader how much is
-                  hidden, which is what makes the collapse safe
-                  rather than something that looks like lost rows.
-                */}
-                {models.length > models.filter(model => card.modelState.draft[model.id]?.enabled ?? model.enabled).length
+                {visibleModels.length === 0 ? (
+                  <p className="note">{search === ''
+                    ? (t?.('row.modelsEnabledCount', { enabled: 0, total: models.length }) ?? 'No models enabled.')
+                    : (t?.('channelpool.searchNone', { query: query.trim() }) ?? `No model matches “${query.trim()}”.`)}</p>
+                ) : (
+                <div className="models dsm-xdpool-workbuddy-models">
+                    {[...visibleModels]
+                      .sort((a, b) => Number(isFreeNow(b, now, region)) - Number(isFreeNow(a, now, region)))
+                      .map(model => (
+                        <ModelRow
+                          key={model.id}
+                          model={model}
+                          region={region}
+                          paidTwin={paidAlternativeFor(model, models)}
+                          t={t}
+                          draft={card.modelState.draft[model.id] ?? { enabled: model.enabled, images: model.supportsImages }}
+                          editable={card.modelState.editable}
+                          onToggle={(id) => { toggleModel(region, id) }}
+                          onToggleImage={(id) => { toggleModelImage(region, id) }}
+                          onBudget={(id, budget) => { setModelBudget(region, id, budget) }}
+                          onTest={() => { void testModel(XDPOOL_REGION_PROVIDER[region], model.id) }}
+                          probe={probes[model.id]}
+                          probing={probingModel === model.id}
+                        />
+                      ))}
+                  </div>
+                )}
+                {search === '' && hiddenModels > 0
                   ? <button
                       type="button"
                       className="dsm-xdpool-model-more"
-                      onClick={() => { setShowAllModels(prev => ({ ...prev, [region]: !(prev[region] === true) })) }}
+                      onClick={() => { setShowAllModels(prev => ({ ...prev, [region]: prev[region] !== true })) }}
                     >
                       {showAllModels[region] === true
-                        ? (t?.('row.modelsShowLess') ?? '只显示已启用')
-                        : (t?.('row.modelsShowAll', {
-                            count: models.length - models.filter(model => card.modelState.draft[model.id]?.enabled ?? model.enabled).length,
-                          }) ?? `显示其余 ${models.length} 个`)}
+                        ? (t?.('row.modelsShowLess') ?? 'Show only enabled')
+                        : (t?.('row.modelsShowAll', { count: hiddenModels }) ?? `Show the other ${hiddenModels}`)}
                     </button>
                   : null}
               </>}
-        </RegionCardPane>
-        <RegionCardPane id={distPaneId} open={distOpen}>
-          {card.status === undefined ? null
-            : <div className="dsm-xdpool-dist" role="radiogroup"
-                aria-label={t?.('row.distTitle') ?? 'Account usage'}>
-                <div className="dsm-xdpool-dist-head">
-                  <span className="dsm-xdpool-dist-title">
-                    {t?.('row.distTitle') ?? 'Account usage'}
+          </section>
+
+          {automation === undefined || here === undefined || (!automation.enabled && !hasEarnings) ? null : (
+            <section className="sec" aria-labelledby={`workbuddy-${region}-automation`}>
+              <div className="sec-head">
+                <h3 className="sec-title" id={`workbuddy-${region}-automation`}>{t?.('row.autoHistoryTitle') ?? 'Automation activity'}</h3>
+              </div>
+              {!hasEarnings ? null : (
+                <div className="dsm-xdpool-auto-total">
+                  <span className="dsm-xdpool-auto-total-label">
+                    {t?.('row.autoToday') ?? 'Today'}
                   </span>
-                  <span className="dsm-xdpool-dist-now">
-                    {distLabel(card.status.distribution ?? 'priority', t)}
+                  <span className="dsm-xdpool-auto-total-list">
+                    {totals.credit > 0
+                      ? <span className="dsm-xdpool-auto-total-row">
+                          {t?.('row.autoFromTasks', {
+                            credit: totals.credit,
+                            energy: totals.energy,
+                            count: totals.claimed,
+                          }) ?? `Tasks +${totals.credit}`}
+                        </span>
+                      : null}
+                    {totals.checkinCredit > 0
+                      ? <span className="dsm-xdpool-auto-total-row">
+                          {t?.('row.autoFromCheckin', { credit: totals.checkinCredit })
+                            ?? `Check-in +${totals.checkinCredit}`}
+                        </span>
+                      : null}
+                    {totals.bonusCredit > 0
+                      ? <span className="dsm-xdpool-auto-total-row">
+                          {t?.('row.autoFromBonus', { credit: totals.bonusCredit })
+                            ?? `Streak +${totals.bonusCredit}`}
+                        </span>
+                      : null}
+                    {totals.travelCredit > 0
+                      ? <span className="dsm-xdpool-auto-total-row">
+                          {t?.('row.autoFromTravel', { credit: totals.travelCredit })
+                            ?? `Buddy +${totals.travelCredit}`}
+                        </span>
+                      : null}
+                    {totals.compensationCredit > 0
+                      ? <span className="dsm-xdpool-auto-total-row">
+                          {t?.('row.autoFromCompensation', { credit: totals.compensationCredit })
+                            ?? `Compensation +${totals.compensationCredit}`}
+                        </span>
+                      : null}
                   </span>
                 </div>
-                <div className="dsm-xdpool-dist-options">
-                  {DIST_OPTIONS.map(option => {
-                    const active = (card.status?.distribution ?? 'priority') === option
-                    const cls = 'dsm-xdpool-dist-option'
-                      + (active ? ' dsm-xdpool-dist-option-active' : '')
+              )}
+              {!automation.enabled ? null : (
+                <div className="dsm-xdpool-auto-jobs">
+                  {AUTOMATION_JOBS.map(kind => {
+                    const job = automationJob(here, kind)
+                    const hours = automationHours(here, kind)
+                    const label = t?.(`row.autoJob_${kind}`) ?? kind
                     return (
-                      <button
-                        key={option}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        title={distHint(option, t)}
-                        disabled={!card.modelState.editable}
-                        className={cls}
-                        onClick={() => { void setDistribution(region, option) }}
-                      >
-                        <span className="dsm-xdpool-dist-option-top">
-                          <span className="dsm-xdpool-dist-option-name">{distLabel(option, t)}</span>
-                          {option === 'sticky'
-                            ? <span className="dsm-xdpool-dist-option-badge">
-                                {t?.('row.distRecommended') ?? 'Recommended'}
-                              </span>
-                            : null}
+                      <div key={kind} className="dsm-xdpool-auto-job">
+                        <span className="dsm-xdpool-auto-job-name">{label}</span>
+                        <span className="dsm-xdpool-auto-job-when">
+                          {hours.length === 0
+                            ? (t?.('row.autoHourNone') ?? 'not scheduled')
+                            : hours.map(hour => `${String(hour).padStart(2, '0')}:00`).join(' · ')}
                         </span>
-                      </button>
+                        <span className="dsm-xdpool-auto-job-last">
+                          {job?.lastRunAtMs === undefined
+                            ? (t?.('row.autoNever') ?? 'not run yet')
+                            : `${formatTime(job.lastRunAtMs)} · ${job.ok}${job.failed > 0 ? `/${job.failed}` : ''}`}
+                        </span>
+                        {job?.progress === undefined
+                          ? null
+                          : <span className="dsm-xdpool-auto-job-note">{job.progress}</span>}
+                        {job?.detail === undefined || job.detail.length === 0
+                          ? null
+                          : <span className="dsm-xdpool-auto-job-detail">
+                              {job.detail.join(' · ')}
+                            </span>}
+                        {/*
+                          The per-item breakdown, grouped by
+                          status. `detail` above says what
+                          happened in sentences; this says how
+                          many are in each state, which is the
+                          part that answers "is anything still
+                          unclaimed, and why".
+                          Only shown when at least one item
+                          exists: a job that considered nothing
+                          (a report pass, say) has no items and
+                          gaining an empty strip would be noise.
+                        */}
+                        {job?.items === undefined || job.items.length === 0
+                          ? null
+                          : <span className="dsm-xdpool-auto-job-items">
+                              {(['claimed', 'already', 'uncovered', 'skipped', 'failed'] as const).map(status => {
+                                const group = job.items?.filter(item => automationGroup(item) === status) ?? []
+                                if (group.length === 0) return null
+                                return <span
+                                  key={status}
+                                  className={`dsm-xdpool-auto-job-item dsm-xdpool-auto-job-item-${status === 'uncovered' ? 'skipped' : status}`}
+                                  title={group.map(item => item.title
+                                    + (item.note === undefined ? '' : ` (${automationNote(item.note, t)})`)).join('\n')}
+                                >
+                                  {t?.(`row.autoItem.${status}` as const) ?? status}
+                                  {' '}
+                                  {group.length}
+                                </span>
+                              })}
+                            </span>}
+                      </div>
                     )
                   })}
                 </div>
-                <p className="dsm-xdpool-dist-hint">
-                  {distHint(card.status?.distribution ?? 'priority', t)}
-                </p>
-              </div>}
-        </RegionCardPane>
-        <RegionCardPane id={autoPaneId} open={autoOpen}>
-          {automation === undefined
-            ? <p className="dsm-xdpool-region-empty">
-                {t?.('row.autoUnavailable') ?? 'This lane has no daily-points system.'}
-              </p>
-            : here === undefined
-              ? null
-              : <div className="dsm-xdpool-auto">
-                <div className="dsm-xdpool-auto-head">
-                  <span className="dsm-xdpool-auto-title">
-                    {t?.('row.autoTitle') ?? 'Automation'}
-                  </span>
-                  {automation.enabled
-                    ? <button
-                        type="button"
-                        className="dsm-btn dsm-btn-outline dsm-xdpool-auto-run"
-                        disabled={automationRun !== undefined}
-                        onClick={() => { void runAutomationJob(region) }}
-                      >
-                        {automationRun !== undefined
-                          ? (t?.('row.autoRunning') ?? 'Running…')
-                          : (t?.('row.autoRunAll') ?? 'Run all now')}
-                      </button>
-                    : null}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={automation.enabled}
-                    disabled={!settingsWritable || automationBusyRegion !== undefined}
-                    className={`dsm-xdpool-auto-switch${automation.enabled ? ' dsm-xdpool-auto-switch-on' : ''}`}
-                    onClick={() => { void setAutomationEnabled(region, !automation.enabled) }}
-                  >
-                    {automationBusyRegion === region
-                      ? (t?.('row.autoBusy') ?? 'Saving…')
-                      : automation.enabled
-                        ? (t?.('row.autoOn') ?? 'On')
-                        : (t?.('row.autoOff') ?? 'Off')}
-                  </button>
-                </div>
-                <p className="dsm-xdpool-auto-hint">
-                  {automation.enabled
-                    ? (t?.('row.autoHintOn') ?? 'Reports activity, claims task rewards and checks in once a day.')
-                    : (t?.('row.autoHintOff') ?? 'Off: no background requests are made for you.')}
-                </p>
-                {card.automationTotals.credit === 0 && card.automationTotals.checkinCredit === 0
-                  && card.automationTotals.bonusCredit === 0 && card.automationTotals.travelCredit === 0
-                  && card.automationTotals.compensationCredit === 0
-                  ? null
-                  : <div className="dsm-xdpool-auto-total">
-                      <span className="dsm-xdpool-auto-total-label">
-                        {t?.('row.autoToday') ?? 'Today'}
-                      </span>
-                      <span className="dsm-xdpool-auto-total-list">
-                        {card.automationTotals.credit > 0
-                          ? <span className="dsm-xdpool-auto-total-row">
-                              {t?.('row.autoFromTasks', {
-                                credit: card.automationTotals.credit,
-                                energy: card.automationTotals.energy,
-                                count: card.automationTotals.claimed,
-                              }) ?? `Tasks +${card.automationTotals.credit}`}
-                            </span>
-                          : null}
-                        {card.automationTotals.checkinCredit > 0
-                          ? <span className="dsm-xdpool-auto-total-row">
-                              {t?.('row.autoFromCheckin', { credit: card.automationTotals.checkinCredit })
-                                ?? `Check-in +${card.automationTotals.checkinCredit}`}
-                            </span>
-                          : null}
-                        {card.automationTotals.bonusCredit > 0
-                          ? <span className="dsm-xdpool-auto-total-row">
-                              {t?.('row.autoFromBonus', { credit: card.automationTotals.bonusCredit })
-                                ?? `Streak +${card.automationTotals.bonusCredit}`}
-                            </span>
-                          : null}
-                        {card.automationTotals.travelCredit > 0
-                          ? <span className="dsm-xdpool-auto-total-row">
-                              {t?.('row.autoFromTravel', { credit: card.automationTotals.travelCredit })
-                                ?? `Buddy +${card.automationTotals.travelCredit}`}
-                            </span>
-                          : null}
-                        {card.automationTotals.compensationCredit > 0
-                          ? <span className="dsm-xdpool-auto-total-row">
-                              {t?.('row.autoFromCompensation', { credit: card.automationTotals.compensationCredit })
-                                ?? `Compensation +${card.automationTotals.compensationCredit}`}
-                            </span>
-                          : null}
-                      </span>
-                    </div>}
-                {automation.enabled
-                  ? <div className="dsm-xdpool-auto-jobs">
-                      {AUTOMATION_JOBS.map(kind => {
-                        const job = automationJob(here, kind)
-                        const hours = automationHours(here, kind)
-                        const label = t?.(`row.autoJob_${kind}`) ?? kind
-                        return (
-                          <div key={kind} className="dsm-xdpool-auto-job">
-                            <span className="dsm-xdpool-auto-job-name">{label}</span>
-                            <span className="dsm-xdpool-auto-job-when">
-                              {hours.length === 0
-                                ? (t?.('row.autoHourNone') ?? 'not scheduled')
-                                : hours.map(hour => `${String(hour).padStart(2, '0')}:00`).join(' · ')}
-                            </span>
-                            <span className="dsm-xdpool-auto-job-last">
-                              {job?.lastRunAtMs === undefined
-                                ? (t?.('row.autoNever') ?? 'not run yet')
-                                : `${formatTime(job.lastRunAtMs)} · ${job.ok}${job.failed > 0 ? `/${job.failed}` : ''}`}
-                            </span>
-                            {job?.progress === undefined
-                              ? null
-                              : <span className="dsm-xdpool-auto-job-note">{job.progress}</span>}
-                            {job?.detail === undefined || job.detail.length === 0
-                              ? null
-                              : <span className="dsm-xdpool-auto-job-detail">
-                                  {job.detail.join(' · ')}
-                                </span>}
-                            {/*
-                              The per-item breakdown, grouped by
-                              status. `detail` above says what
-                              happened in sentences; this says how
-                              many are in each state, which is the
-                              part that answers "is anything still
-                              unclaimed, and why".
-
-                              Only shown when at least one item
-                              exists: a job that considered nothing
-                              (a report pass, say) has no items and
-                              gaining an empty strip would be noise.
-                            */}
-                            {job?.items === undefined || job.items.length === 0
-                              ? null
-                              : <span className="dsm-xdpool-auto-job-items">
-                                  {(['claimed', 'already', 'uncovered', 'skipped', 'failed'] as const).map(status => {
-                                    const group = job.items?.filter(item => automationGroup(item) === status) ?? []
-                                    if (group.length === 0) return null
-                                    return <span
-                                      key={status}
-                                      className={`dsm-xdpool-auto-job-item dsm-xdpool-auto-job-item-${status === 'uncovered' ? 'skipped' : status}`}
-                                      title={group.map(item => item.title
-                                        + (item.note === undefined ? '' : ` (${automationNote(item.note, t)})`)).join('\n')}
-                                    >
-                                      {t?.(`row.autoItem.${status}` as const) ?? status}
-                                      {' '}
-                                      {group.length}
-                                    </span>
-                                  })}
-                                </span>}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  : null}
-              </div>}
-        </RegionCardPane>
-      </article>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
     )
   }
 
@@ -2099,24 +1914,10 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       accountCount: accounts.length,
       enabledCount: accounts.filter(account => !account.disabled).length,
       ...(balances.length === 0 ? {} : { credits: balances.reduce((sum, value) => sum + value, 0) }),
-      render: () => <div className="dsm-xdpool-themed-controls dsm-xdpool-workbuddy-detail">
-        <style>{POOL_CARD_CSS + THEMED_CONTROLS_CSS}</style>
-        {renderRegion(region)}
-      </div>,
+      render: (banner: ReactNode) => renderRegion(region, banner),
     }] as const
   }))
 
-  /*
-   * The pool page's own header. The pages that read a different document
-   * (channels, providers) render theirs, because each has its own actions and
-   * its own reason to be empty.
-   *
-   * The per-region actions moved DOWN into the region cards: a page-level
-   * rescan button cannot say which lane it will scan, and with both cards on
-   * screen "Detect accounts again" at the top of the page was a question with
-   * no answer. Every action here targets exactly one lane, so the header is
-   * left without buttons rather than given one that has to guess.
-   */
   return (
     <PoolShell
       t={t}
@@ -2281,11 +2082,9 @@ function AccountBlock({
       ? { text: t?.('row.cooling') ?? 'Cooling', cls: 'dsm-xdpool-account-tag dsm-xdpool-account-tag-cooling' }
       : null
   return (
-    <div className={isDisabled ? 'dsm-xdpool-account dsm-xdpool-account-off' : 'dsm-xdpool-account'}
-         data-serving={serving === true ? 'true' : undefined}
-    >
-      <div className="dsm-xdpool-account-head">
-        <span className="dsm-xdpool-account-label">{account.label}</span>
+    <article className="acct" data-off={isDisabled} data-serving={serving === true ? 'true' : undefined}>
+      <div className="acct-head">
+        <span className="acct-name" title={account.label}>{account.label}</span>
         {serving === true
           ? <span className="dsm-xdpool-current">
               <span className="dsm-xdpool-current-dot" />
@@ -2295,108 +2094,94 @@ function AccountBlock({
             </span>
           : null}
         {tag === null ? null : <span className={tag.cls}>{tag.text}</span>}
-        {/* Pin this account to be tried first. A third control, not a fourth
-            state of the switch above: "use this one first" and "only use this
-            one" are different promises, and the pool only ever makes the first.
-            Clicking it again clears the pin, which is why the pinned state is
-            its own label rather than a pressed look — a user who cannot see
-            how to undo a choice will simply pin a different account instead. */}
-        <button
-          type="button"
-          className={isPreferred
-            ? 'dsm-xdpool-account-prefer dsm-xdpool-account-prefer-on'
-            : 'dsm-xdpool-account-prefer'}
-          aria-pressed={isPreferred}
-          title={isPreferred
-            ? (t?.('row.accountPreferClearHint') ?? 'Stop preferring this account; the distribution strategy decides again')
-            : (t?.('row.accountPreferHint') ?? 'Try this account first while it stays healthy')}
-          disabled={accountBusyId === account.id || accountBusyId === 'none'}
-          onClick={() => { onPreferAccount(isPreferred ? null : account.id) }}
-        >
-          <span className="dsm-xdpool-account-prefer-star" aria-hidden="true">★</span>
-          {isPreferred ? (t?.('row.accountPreferOn') ?? 'Preferred') : (t?.('row.accountPrefer') ?? 'Prefer')}
-        </button>
         <button
           type="button"
           role="switch"
           aria-checked={!isDisabled}
-          className={isDisabled
-            ? 'dsm-xdpool-account-toggle'
-            : 'dsm-xdpool-account-toggle dsm-xdpool-account-toggle-on'}
-          title={t?.('row.accountToggleHint') ?? 'Enable this account (uncheck to keep it out of the pool)'}
+          className="sw"
+          aria-label={account.label}
+          title={t?.('row.accountToggleHint') ?? 'Enable this account'}
           disabled={accountBusyId === account.id}
           onClick={() => { onToggleDisabled(account.id, !isDisabled) }}
-        >
-          <span className="dsm-xdpool-account-toggle-dot" />
-          {isDisabled ? (t?.('row.accountOff') ?? 'Disabled') : (t?.('row.accountInRotation') ?? 'Enabled')}
-        </button>
-        {/* Throwing the account away for good. Deliberately a separate, plainly
-            labelled button rather than a third state of the switch above:
-            "stop using this for now" and "this account is not mine any more"
-            are different decisions, and merging them into one control is how a
-            user permanently drops an account by accident. */}
-        <button
-          type="button"
-          className="dsm-xdpool-account-ignore"
-          title={t?.('row.accountIgnoreHint') ?? 'Remove this account from the pool for good'}
-          disabled={accountBusyId === account.id}
-          onClick={() => { onIgnoreAccount(account.id) }}
-        >
-          {t?.('row.accountIgnore') ?? 'Remove'}
-        </button>
-      </div>
-      <div className="dsm-xdpool-account-body">
-        <div className="dsm-xdpool-account-copy">
-          {account.expiresAt !== undefined
-            ? <span className="dsm-xdpool-account-meta">
-                {t?.('row.tokenExpiry', { time: formatDateTime(account.expiresAt) })
-                  ?? `token ${formatDateTime(account.expiresAt)}`}
-              </span>
-            : null}
-          {isCooling && cooldownUntil !== undefined && !Number.isNaN(cooldownUntil)
-            ? <span className="dsm-xdpool-account-meta">
-                {t?.('row.cooldownUntil', { time: formatTime(cooldownUntil) }) ?? `until ${formatTime(cooldownUntil)}`}
-                {' · '}
-                {t?.('row.cooldownHits', { hits: account.rateLimitHits ?? 0 })
-                  ?? `${account.rateLimitHits ?? 0} hit(s)`}
-              </span>
-            : null}
-          {isDead
-            ? <span className="dsm-xdpool-account-meta dsm-xdpool-account-meta-dead">
-                {t?.('row.credentialDeadHint') ?? 'Sign in again in the WorkBuddy desktop app to restore it'}
-              </span>
-            : null}
-          {modelCooldowns.length > 0
-            ? <div className="dsm-xdpool-account-modelcool">
-                {modelCooldowns.map(mc => {
-                  // Each row of a product line is rate-limited on its own, so a
-                  // cooling free row usually has a paid twin that still serves.
-                  // Saying so here turns "wait until 10:14" into a choice.
-                  const coolingModel = models.find(model => model.id === mc.modelId)
-                  const twin = coolingModel === undefined
-                    ? undefined
-                    : paidAlternativeFor(coolingModel, models)
-                  return (
-                    <span key={mc.modelId} className="dsm-xdpool-account-modelcool-chip">
-                      {t?.('row.modelCooling', { model: mc.modelId, time: formatDateTime(mc.until) })
-                        ?? `${mc.modelId} cooling to ${formatDateTime(mc.until)}`}
-                      {twin === undefined ? null
-                        : <span className="dsm-xdpool-account-modelcool-twin" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
-                            {t?.('row.rateLimitedPaidTwin', { id: twin.id, rate: twin.multiplier.toFixed(2) })
-                              ?? `→ ${twin.id} (${twin.multiplier.toFixed(2)}x) still works`}
-                          </span>}
-                    </span>
-                  )
-                })}
-              </div>
-            : null}
-        </div>
-        <AccountStats
-          account={account}
-          t={t}
-          checkinBusy={checkinBusyId === account.id}
-          onClaim={onClaimCheckin}
         />
+      </div>
+      <div className="dsm-xdpool-account-copy">
+        {account.expiresAt !== undefined
+          ? <span className="dsm-xdpool-account-meta">
+              {t?.('row.tokenExpiry', { time: formatDateTime(account.expiresAt) })
+                ?? `token ${formatDateTime(account.expiresAt)}`}
+            </span>
+          : null}
+        {isCooling && cooldownUntil !== undefined && !Number.isNaN(cooldownUntil)
+          ? <span className="dsm-xdpool-account-meta">
+              {t?.('row.cooldownUntil', { time: formatTime(cooldownUntil) }) ?? `until ${formatTime(cooldownUntil)}`}
+              {' · '}
+              {t?.('row.cooldownHits', { hits: account.rateLimitHits ?? 0 })
+                ?? `${account.rateLimitHits ?? 0} hit(s)`}
+            </span>
+          : null}
+        {isDead
+          ? <span className="dsm-xdpool-account-meta dsm-xdpool-account-meta-dead">
+              {t?.('row.credentialDeadHint') ?? 'Sign in again in the WorkBuddy desktop app to restore it'}
+            </span>
+          : null}
+        {modelCooldowns.length > 0
+          ? <div className="dsm-xdpool-account-modelcool">
+              {modelCooldowns.map(mc => {
+                // Each row of a product line is rate-limited on its own, so a
+                // cooling free row usually has a paid twin that still serves.
+                // Saying so here turns "wait until 10:14" into a choice.
+                const coolingModel = models.find(model => model.id === mc.modelId)
+                const twin = coolingModel === undefined
+                  ? undefined
+                  : paidAlternativeFor(coolingModel, models)
+                return (
+                  <span key={mc.modelId} className="dsm-xdpool-account-modelcool-chip">
+                    {t?.('row.modelCooling', { model: mc.modelId, time: formatDateTime(mc.until) })
+                      ?? `${mc.modelId} cooling to ${formatDateTime(mc.until)}`}
+                    {twin === undefined ? null
+                      : <span className="dsm-xdpool-account-modelcool-twin" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
+                          {t?.('row.rateLimitedPaidTwin', { id: twin.id, rate: twin.multiplier.toFixed(2) })
+                            ?? `→ ${twin.id} (${twin.multiplier.toFixed(2)}x) still works`}
+                        </span>}
+                  </span>
+                )
+              })}
+            </div>
+          : null}
+      </div>
+      <AccountStats
+        account={account}
+        t={t}
+        checkinBusy={checkinBusyId === account.id}
+        onClaim={onClaimCheckin}
+      >
+        <div className="acct-more">
+          <button
+            type="button"
+            className={isPreferred
+              ? 'dsm-xdpool-account-prefer dsm-xdpool-account-prefer-on'
+              : 'dsm-xdpool-account-prefer'}
+            aria-pressed={isPreferred}
+            title={isPreferred
+              ? (t?.('row.accountPreferClearHint') ?? 'Stop preferring this account; the distribution strategy decides again')
+              : (t?.('row.accountPreferHint') ?? 'Try this account first while it stays healthy')}
+            disabled={accountBusyId === account.id || accountBusyId === 'none'}
+            onClick={() => { onPreferAccount(isPreferred ? null : account.id) }}
+          >
+            <span className="dsm-xdpool-account-prefer-star" aria-hidden="true">★</span>
+            {isPreferred ? (t?.('row.accountPreferOn') ?? 'Preferred') : (t?.('row.accountPrefer') ?? 'Prefer')}
+          </button>
+          <button
+            type="button"
+            className="dsm-xdpool-account-ignore"
+            title={t?.('row.accountIgnoreHint') ?? 'Remove this account from the pool for good'}
+            disabled={accountBusyId === account.id}
+            onClick={() => { onIgnoreAccount(account.id) }}
+          >
+            {t?.('row.accountIgnore') ?? 'Remove'}
+          </button>
+        </div>
         {/* Reserved credits: keep the last N credits of an account rather than
             spending it to zero. The pool stops picking the account once its
             balance reaches the floor. */}
@@ -2448,10 +2233,11 @@ function AccountBlock({
                   : null}
               </span>
             </div>}
-      </div>
-    </div>
+      </AccountStats>
+    </article>
   )
 }
+
 /**
  * Daily check-in block: streak summary plus one claim button for this account.
  * Every account in the pool gets its own button, so a multi-account user can
@@ -2586,43 +2372,34 @@ function AccountStats({
   t,
   checkinBusy,
   onClaim,
+  children,
 }: {
   account: PoolWebAccount
   t?: PoolCardProps['t']
   checkinBusy: boolean
   onClaim: (accountId: string) => void
+  children: ReactNode
 }) {
   const credits = account.credits
   const checkin = account.checkin
-  const hasCredits = credits !== undefined || account.creditsError !== undefined
   const hasCheckin = checkin !== undefined || account.checkinError !== undefined
-  if (!hasCredits && !hasCheckin) return null
   const packages = (credits?.packages ?? [])
     .filter(p => (p.size ?? 0) > 0)
     .slice(0, 6)
+  const hasExpiringCredits = (credits?.expiringSoon ?? 0) > 0
   return (
-    /*
-     * One line of figures, in the order the eye should read them: what this
-     * account is worth, then the one thing it can still be made to earn today,
-     * then the breakdown behind the number.
-     *
-     * It used to be a two-column grid — packages on the left, a boxed total with
-     * the check-in button underneath it on the right — inside a card that the
-     * lane's own width already forces down to a single column. So the grid never
-     * did its job: the "right" column dropped below the packages and each half
-     * ended up a tall box holding one number. One wrapping line of figures keeps
-     * the balance, the action and the breakdown in reading order at any width,
-     * and stops a routine balance from being set in 28px type.
-     */
-    <div className="dsm-xdpool-stats">
-      <span className="dsm-xdpool-panel dsm-xdpool-panel-total">
-        <span className="dsm-xdpool-panel-title">
-          {t?.('row.creditsTotal') ?? 'Total'}
-        </span>
-        <span className="dsm-xdpool-total-value">
-          {formatNumber(credits?.total)}
-        </span>
-      </span>
+    <>
+      <div className="acct-total">
+        <span className="acct-total-v num">{formatNumber(credits?.total)}</span>
+        <span className="acct-total-u">{t?.('row.reserveUnit') ?? 'credits'}</span>
+        {account.creditsError === undefined ? null : (
+          <span className="acct-soon" title={account.creditsError}>
+            {account.credentialDead === true
+              ? (t?.('row.credentialDead') ?? 'Sign-in rejected')
+              : (t?.('row.creditsError') ?? 'Credits unavailable')}
+          </span>
+        )}
+      </div>
       {hasCheckin
         ? <div className="dsm-xdpool-checkin">
             {account.checkinError !== undefined
@@ -2672,61 +2449,47 @@ function AccountStats({
                   </>}
           </div>
         : null}
-      {hasCredits
-        ? <ul className="dsm-xdpool-panel-packages dsm-xdpool-packages">
-            {account.creditsError !== undefined
-              // The upstream error is a full English paragraph (it explains HOW
-              // to recover). Printed inline it would blow the line up to several
-              // lines, so it becomes a short marker with the text in the tooltip.
-              ? <li>
-                  <span
-                    className={`dsm-xdpool-panel-error${account.credentialDead === true ? ' dsm-xdpool-panel-error-dead' : ''}`}
-                    title={account.creditsError}
-                  >
-                    {account.credentialDead === true
-                      ? t?.('row.credentialDead') ?? 'Sign-in rejected'
-                      : t?.('row.creditsError') ?? 'credits unavailable'}
+      <details className="acct-detail dsm-xdpool-workbuddy-account-detail">
+        <summary>{t?.('row.accountDetails') ?? 'Account details'}</summary>
+        {packages.length === 0 && !hasExpiringCredits ? null : (
+          <ul className="dsm-xdpool-panel-packages dsm-xdpool-packages">
+            {packages.map((pack, index) => {
+              const expiry = formatExpiry(pack.expiresAtMs)
+              const refresh = formatExpiry(pack.cycleRefreshMs)
+              const soon = isExpiringSoon(pack)
+              // Monthly packs refresh on a cycle; one-off packs expire. Either
+              // way the deadline is what the user needs, and a pack that
+              // declares neither simply omits it.
+              const when = pack.monthly === true
+                ? (refresh === '' ? null : (t?.('row.creditsRefreshAt', { time: refresh }) ?? `Refreshes ${refresh}`))
+                : (expiry === '' ? null : (t?.('row.creditsExpiresAt', { time: expiry }) ?? `Expires ${expiry}`))
+              return (
+                <li key={`${pack.packageName}-${String(index)}`}>
+                  <span className="dsm-xdpool-packages-name">{pack.packageName}</span>
+                  <span className="dsm-xdpool-packages-value">
+                    {t?.('row.creditsPackage', { remain: formatNumber(pack.remain), size: formatNumber(pack.size) })
+                      ?? `${formatNumber(pack.remain)} / ${formatNumber(pack.size)}`}
                   </span>
+                  {when === null ? null
+                    : <span
+                        className={`dsm-xdpool-packages-when${soon ? ' dsm-xdpool-packages-when-soon' : ''}`}
+                        title={t?.('row.creditsExpiresSoonTitle') ?? 'Expiring within 3 days'}
+                      >
+                        {when}
+                      </span>}
                 </li>
-              : packages.length === 0
-                ? <li className="dsm-xdpool-panel-empty">–</li>
-                : packages.map((pack, index) => {
-                  const expiry = formatExpiry(pack.expiresAtMs)
-                  const refresh = formatExpiry(pack.cycleRefreshMs)
-                  const soon = isExpiringSoon(pack)
-                  // Monthly packs refresh on a cycle; one-off packs expire. Either
-                  // way the deadline is what the user needs, and a pack that
-                  // declares neither simply omits it.
-                  const when = pack.monthly === true
-                    ? (refresh === '' ? null : (t?.('row.creditsRefreshAt', { time: refresh }) ?? `Refreshes ${refresh}`))
-                    : (expiry === '' ? null : (t?.('row.creditsExpiresAt', { time: expiry }) ?? `Expires ${expiry}`))
-                  return (
-                    <li key={`${pack.packageName}-${String(index)}`}>
-                      <span className="dsm-xdpool-packages-name">{pack.packageName}</span>
-                      <span className="dsm-xdpool-packages-value">
-                        {t?.('row.creditsPackage', { remain: formatNumber(pack.remain), size: formatNumber(pack.size) })
-                          ?? `${formatNumber(pack.remain)} / ${formatNumber(pack.size)}`}
-                      </span>
-                      {when === null ? null
-                        : <span
-                            className={`dsm-xdpool-packages-when${soon ? ' dsm-xdpool-packages-when-soon' : ''}`}
-                            title={t?.('row.creditsExpiresSoonTitle') ?? 'Expiring within 3 days'}
-                          >
-                            {when}
-                          </span>}
-                    </li>
-                  )
-                })}
-            {credits?.expiringSoon !== undefined && credits.expiringSoon > 0
-              ? <li className="dsm-xdpool-packages-when">
-                  {t?.('row.creditsSoon') ?? 'Expiring in 3 days'}
-                  {' '}
-                  {formatNumber(credits.expiringSoon)}
-                </li>
-              : null}
+              )
+            })}
+            {hasExpiringCredits ? (
+              <li className="dsm-xdpool-packages-when">
+                {t?.('row.creditsSoon') ?? 'Expiring in 3 days'} {formatNumber(credits?.expiringSoon)}
+              </li>
+            ) : null}
           </ul>
-        : null}
-    </div>
+        )}
+        {children}
+      </details>
+    </>
   )
 }
 /**
@@ -2784,20 +2547,6 @@ function ModelRow({
   /** True while this row's probe is in flight. */
   probing?: boolean
 }) {
-  /**
-   * A per-MOUNTED-ROW scope for the two budget radios.
-   *
-   * HTML groups radios by `name`, and React renders both region cards at once —
-   * the collapsible panes stay in the DOM with `hidden`, they are not unmounted.
-   * A `name` built from the model id alone is therefore the SAME name in the
-   * cn card and the global card, so the two rows joined one radio group: the
-   * browser keeps only the last checked member, and whichever card renders
-   * later (global) silently un-checks the cn row's "1M". Adding the region
-   * would not be enough either — the settings page and the sidebar pane can
-   * both mount the same region — so the scope has to name the row instance,
-   * which is what `useId` is for.
-   */
-  const radioScope = useId()
   const now = new Date()
   const tag = tagFor(model, now, region)
   const promo = promoStatusFor(model, now, region)
@@ -2837,118 +2586,78 @@ function ModelRow({
   const native = model.nativeContextWindow
   const capped = native > DEFAULT_CONTEXT_BUDGET
   const currentBudget = draft.budget ?? native
-  /**
-   * The provider id a probe must name, per region.
-   *
-   * Read from the same table the adapter registers under, so a lane rename
-   * cannot leave this button probing a provider the host does not know. Declared
-   * here rather than imported from the adapter module because that module pulls
-   * in Node-only catalog code the browser bundle must not touch.
-   */
-  const probeProvider = XDPOOL_REGION_PROVIDER[region]
   return (
-    <div className={`dsm-xdpool-model${draft.enabled ? '' : ' dsm-xdpool-model-off'}`}>
-      <div className="dsm-xdpool-model-head">
-        <label className="dsm-xdpool-model-check">
+    <div className="model dsm-xdpool-workbuddy-model" data-off={draft.enabled ? undefined : 'true'}>
+      <button
+        type="button"
+        role="switch"
+        className="sw"
+        aria-checked={draft.enabled}
+        aria-label={model.name}
+        disabled={!editable}
+        onClick={() => { onToggle(model.id) }}
+      />
+      <div className="model-main">
+        <div className="model-top">
+          <span className="model-name" title={model.id}>{model.name}</span>
+          {tagText === null ? null : <span className="badge" data-kind={tag === 'badge' ? undefined : 'free'}>{tagText}</span>}
+          {model.multiplier === undefined || model.multiplier === 0 ? null : (
+            <span className="model-mult num">
+              {t?.('row.rate', { rate: model.multiplier.toFixed(2) }) ?? `${model.multiplier.toFixed(2)}x`}
+            </span>
+          )}
+        </div>
+        {laterHint === null && promoUntil === null && paidTwin === undefined ? null : (
+          <div className="model-sub">
+            {laterHint === null ? null : <span className="model-mult">{laterHint}</span>}
+            {promoUntil === null ? null : <span className="model-mult">{promoUntil}</span>}
+            {paidTwin === undefined ? null : (
+              <span className="model-mult" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
+                {t?.('row.paidTwin', { id: paidTwin.id, rate: paidTwin.multiplier.toFixed(2) })
+                  ?? `paid twin ${paidTwin.id} (${paidTwin.multiplier.toFixed(2)}x)`}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="model-side">
+        <label className="dsm-xdpool-model-image">
           <input
             type="checkbox"
-            checked={draft.enabled}
+            checked={draft.images}
             disabled={!editable}
-            onChange={() => { onToggle(model.id) }}
+            onChange={() => { onToggleImage(model.id) }}
           />
-          <span className="dsm-xdpool-model-copy">
-            <span className="dsm-xdpool-model-name">
-              <span>{model.name}</span>
-              {/* A zero multiplier IS the upstream's way of saying "free"
-                  (`credits: "x0.00"`), so printing "x0.00 积分" next to a
-                  model that costs nothing is worse than printing nothing.
-                  The badge below already carries the free/free-tier label. */}
-              {model.multiplier === undefined || model.multiplier === 0 ? null
-                : <span className="dsm-xdpool-model-name-rate">
-                    {t?.('row.rate', { rate: model.multiplier.toFixed(2) }) ?? `${model.multiplier.toFixed(2)}x`}
-                  </span>}
-            </span>
-            <span className="dsm-xdpool-model-id">{model.id}</span>
-          </span>
+          <span>{t?.('row.modelImage') ?? 'Image input'}</span>
         </label>
-        <div className="dsm-xdpool-model-controls">
-          <label className="dsm-xdpool-model-image" title={t?.('row.modelImage') ?? 'Image input'}>
-            <input
-              type="checkbox"
-              checked={draft.images}
-              disabled={!editable}
-              onChange={() => { onToggleImage(model.id) }}
-            />
-            <span>{t?.('row.modelImage') ?? 'Image'}</span>
-          </label>
-          {capped
-            ? <fieldset className="dsm-xdpool-model-budget" aria-label={t?.('row.modelContextBudget') ?? 'Context'}>
-                <label>
-                  <input
-                    type="radio"
-                    name={`budget-${radioScope}`}
-                    checked={currentBudget === DEFAULT_CONTEXT_BUDGET}
-                    disabled={!editable}
-                    onChange={() => { onBudget(model.id, DEFAULT_CONTEXT_BUDGET) }}
-                  />
-                  <span>{formatCapacity(DEFAULT_CONTEXT_BUDGET)}</span>
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name={`budget-${radioScope}`}
-                    checked={currentBudget === native}
-                    disabled={!editable}
-                    onChange={() => { onBudget(model.id, native) }}
-                  />
-                  <span>{formatCapacity(native)}</span>
-                </label>
-              </fieldset>
-            : null}
-        </div>
+        {capped ? (
+          <select
+            className="ctx-select"
+            aria-label={`${model.name} ${t?.('row.modelContextBudget') ?? 'Context window'}`}
+            value={String(currentBudget)}
+            disabled={!editable}
+            onChange={event => { onBudget(model.id, Number(event.currentTarget.value)) }}
+          >
+            <option value={native}>{formatCapacity(native)}</option>
+            <option value={DEFAULT_CONTEXT_BUDGET}>{formatCapacity(DEFAULT_CONTEXT_BUDGET)}</option>
+            {currentBudget === native || currentBudget === DEFAULT_CONTEXT_BUDGET ? null : (
+              <option value={currentBudget}>{formatCapacity(currentBudget)}</option>
+            )}
+          </select>
+        ) : <span className="model-mult num" title={t?.('row.modelContextBudget') ?? 'Context window'}>
+          {formatCapacity(model.contextWindow)}
+        </span>}
       </div>
-      <div className="dsm-xdpool-model-meta">
-        {tagText === null ? null
-          : <span className="dsm-xdpool-model-meta-tag">{tagText}</span>}
-        {laterHint === null ? null
-          : <span className="dsm-xdpool-model-meta-later">{laterHint}</span>}
-        {promoUntil === null ? null
-          : <span className="dsm-xdpool-model-meta-promo">{promoUntil}</span>}
-        {paidTwin === undefined ? null
-          : <span className="dsm-xdpool-model-meta-twin" title={t?.('row.paidTwinHint') ?? 'Same model, paid row'}>
-              {t?.('row.paidTwin', { id: paidTwin.id, rate: paidTwin.multiplier.toFixed(2) })
-                ?? `paid twin ${paidTwin.id} (${paidTwin.multiplier.toFixed(2)}x)`}
-            </span>}
-        <span className="dsm-xdpool-model-cap">
-          {t?.('row.modelOutput', { size: formatCapacity(model.maxOutputTokens) })
-            ?? `out ${formatCapacity(model.maxOutputTokens)}`}
-        </span>
-        {model.supportedEfforts === undefined || model.supportedEfforts.length === 0 ? null
-          : <span className="dsm-xdpool-model-cap">
-              {t?.('row.modelReasoning', { efforts: model.supportedEfforts.join(' / ') })
-                ?? model.supportedEfforts.join(' / ')}
-            </span>}
-      </div>
-      {/* The per-model facts and the connectivity test, from the one
-          component all three model pages share.
-
-          The output ceiling and the thinking levels that already sit in
-          -model-meta above are NOT repeated here: this component prints
-          exactly the same two facts from exactly the same fields, and
-          printing them twice is how the same model came to show a
-          different window on two pages. */}
-        <ModelFactsRow
-          t={t}
-          {...onTest === undefined ? {} : { onTest }}
-          {...probe === undefined ? {} : { probe }}
-          {...probing === undefined ? {} : { probing }}
-          row={{
-            contextWindow: model.contextWindow,
-            maxOutputTokens: model.maxOutputTokens,
-            supportsImages: model.supportsImages,
-            supportedEfforts: model.supportedEfforts,
-          }}
-        />
+      <ModelFactsRow
+        t={t}
+        {...onTest === undefined ? {} : { onTest }}
+        {...probe === undefined ? {} : { probe }}
+        {...probing === undefined ? {} : { probing }}
+        row={{
+          maxOutputTokens: model.maxOutputTokens,
+          supportedEfforts: model.supportedEfforts,
+        }}
+      />
     </div>
   )
 }

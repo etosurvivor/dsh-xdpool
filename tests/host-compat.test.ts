@@ -335,7 +335,8 @@ describe('the settings page renders on both kernel lines', () => {
     const card = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
     const section = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
     expect(card).toContain('regions={regionViews}')
-    expect(section).toContain('<div className="mbody">{banner}{managed.render()}</div>')
+    expect(section).toContain('{managed.render(banner)}')
+    expect(card).toContain('<div className="mbody">')
     expect(section).toContain('channelpool.claim')
   })
   it('marks the nav row and masks the plugin glyph over the shell icon', () => {

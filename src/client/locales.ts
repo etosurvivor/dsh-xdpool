@@ -49,12 +49,8 @@ export const en = {
   'row.regionEmpty': 'No account signed in for this region yet.',
   'row.regionEmptyHint': 'Sign in to a WorkBuddy account for this region in the desktop app, then choose “Detect accounts again”. Domestic and international accounts can be signed in side by side.',
   'row.regionEmptyTitle': 'No {region} account is signed in yet.',
-  'row.regionHowToTitle': 'How to sign in to the {region} version',
-  'row.regionHowTo1': 'Download and install the {region} client: the international build is named WorkBuddy AI while the domestic one is WorkBuddy, and they are different apps. The web version at https://www.workbuddy.ai/ also works.',
-  'row.regionHowTo2': 'Pick a sign-in method: email sign-up / sign-in (most common), OAuth with Google, GitHub or X, or WeChat QR scan on some builds.',
-  'row.regionHowTo3': 'Make sure this machine can reach overseas sites when signing in: the international version targets users outside mainland China and may fail to load behind a restricted network.',
-  'row.regionHowTo4': 'Back here, press the re-detect button. Every sign-in the client has left on this machine is absorbed into its own region - the two sides stay separate and can run at the same time.',
-  'row.regionHowToNote': 'The two versions keep separate accounts, credits and data: a domestic account cannot sign in to the international one, and vice versa, so each needs its own registration. This plugin only reads the sign-ins the client has already performed.',
+  'row.regionWebLoginHint': 'Use web sign-in to add a WorkBuddy account for this region.',
+  'row.workBuddyWebLogin': 'Sign in on the web',
   // The provider's loopback endpoint is deliberately NOT on this card. The
   // user asked for it gone, and they were right: a port number tells the user
   // nothing they can act on, and it pushed the lane's own name off the card.
@@ -101,7 +97,7 @@ export const en = {
   'row.creditsError': 'credits unavailable',
   'row.credentialDead': 'Sign-in rejected',
   'row.credentialDeadTag': 'Sign-in rejected',
-  'row.credentialDeadHint': 'The upstream no longer accepts this sign-in. Sign in again in the WorkBuddy desktop app to restore it.',
+  'row.credentialDeadHint': 'The upstream rejected this sign-in. Use web sign-in above and choose the same account.',
   'row.creditsSoon': 'Expiring in 3 days',
   'row.creditsExpiresAt': 'Expires {time}',
   'row.creditsExpiresSoonTitle': 'Expiring within 3 days',
@@ -815,12 +811,8 @@ export const zh: Record<XdPoolSettingsKey, string> = {
   'row.regionEmpty': '这边还没有登录账号。',
   'row.regionEmptyHint': '在 WorkBuddy 桌面 App 里登录一个该区域的账号，再点「重新检测账号」。国内版与国际版可以同时登录，两边各自独立。',
   'row.regionEmptyTitle': '这边还没有登录{region}账号。',
-  'row.regionHowToTitle': '{region}怎么登录',
-  'row.regionHowTo1': '下载并安装{region}客户端：国际版安装包名称是「WorkBuddy AI」，国内版是「WorkBuddy」，两者是不同的应用。也可以直接用网页版 https://www.workbuddy.ai/ 登录。',
-  'row.regionHowTo2': '登录方式（任选其一）：① 邮箱注册/登录（最常用）；② 用 Google、GitHub、X 等海外账号授权登录；③ 部分版本支持微信扫码。',
-  'row.regionHowTo3': '登录时请确保能正常访问海外站点（国际版面向海外用户，网络受限时可能打不开或登录失败）。',
-  'row.regionHowTo4': '回到这里点「重新检测账号」。App 在本机留下的每次登录都会被自动吸收到各自区域 —— 两边互相独立，可以同时使用。',
-  'row.regionHowToNote': '国内版与国际版的账号、积分、数据体系完全隔离，互不相通：国内版账号无法登录国际版，反之亦然，需要各自单独注册。本插件只读取客户端已完成的登录，不会代替你登录。',
+  'row.regionWebLoginHint': '点击「网页登录」添加该地区的 WorkBuddy 账号。',
+  'row.workBuddyWebLogin': '网页登录',
   // 提供端的回环地址刻意不再显示在这张卡上：用户要求去掉，而且这个端口号
   // 用户根本用不上，反而把供应商自己的名字挤出了卡片。
   'row.regionWaiting': '等待这一栏的第一次状态应答。',
@@ -866,7 +858,7 @@ export const zh: Record<XdPoolSettingsKey, string> = {
   'row.creditsError': '积分不可用',
   'row.credentialDead': '登录已被拒绝',
   'row.credentialDeadTag': '登录已被拒绝',
-  'row.credentialDeadHint': '上游已不再接受这个登录状态。请在 WorkBuddy 桌面端重新登录该账号以恢复。',
+  'row.credentialDeadHint': '上游已拒绝这个登录状态。请点上方「网页登录」，选择同一个账号。',
   'row.creditsSoon': '3 天内到期',
   'row.creditsExpiresAt': '到期 {time}',
   'row.creditsExpiresSoonTitle': '3 天内到期',

@@ -268,18 +268,21 @@ describe('scan sign-ins join the same pool', () => {
       expect(accounts[0]?.credential.sourcePath).toContain('channel-pack:')
     })
 
-    it('still prefers the live file when the app is signed in', async () => {
-      // The live file is the one credential a running app is demonstrably using,
-      // so it stays ahead of a scan: flipping that order would break the case
-      // the pool was built for (desktop rotations).
+    it('uses a browser sign-in to recover the same account even if its desktop file is still live', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'wbpool-live-wins-'))
       writeFileSync(join(dir, 'workbuddy-desktop.info'), plainCredential('live-person'))
       const p = pool(dir)
-      p.applyExternalSource(async () => [scanCredential('live-person', 'uin-live-person')])
+      const [before] = await p.scan()
+      expect(before?.credential.accessToken).toBe('token-live-person')
+      p.penalizeCredentialDead(before!.id, Date.now() + 3_600_000)
+      p.applyExternalSource(async () => [scanCredential('live-person')])
+      await p.scan()
       const accounts = await p.scan()
 
       expect(accounts).toHaveLength(1)
-      expect(accounts[0]?.credential.accessToken).toBe('token-live-person')
+      expect(accounts[0]?.id).toBe(before!.id)
+      expect(accounts[0]?.credential.accessToken).toBe('scan-live-person')
+      expect(p.deadCredentials()).toHaveLength(0)
     })
 
     it('clears the rejected mark once a scan replaces the credential', async () => {

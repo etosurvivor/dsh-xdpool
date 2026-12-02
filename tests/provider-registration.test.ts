@@ -34,7 +34,7 @@ import { mkdtempSync, readFileSync as readFile } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { describeError, recordStartupNote, startupLogPath } from '../src/diagnostics.ts'
+import { describeError, recordStartupNote, registerWebRouteFamily, startupLogPath } from '../src/diagnostics.ts'
 /** Source of the host entry, read as text for the structural assertions. */
 const hostSource = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
 /** The block that owns all four registration handles. */
@@ -159,6 +159,22 @@ describe('the startup trace distinguishes the two failure shapes', () => {
     try {
       expect(() => recordStartupNote('this cannot be written')).not.toThrow()
       expect(recordStartupNote('this cannot be written either')).toContain('this cannot be written either')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+  it('logs a Web registration failure and keeps later families available', () => {
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'wbp-route-diag-'))
+    try {
+      const mounted = new Set<string>()
+      registerWebRouteFamily('optional', () => { throw new Error('duplicate path') })
+      registerWebRouteFamily('account pool', () => { mounted.add('/status') })
+      expect(mounted.has('/status')).toBe(true)
+      const log = readFile(startupLogPath(), 'utf8')
+      expect(log).toContain('routes: optional failed: Error: duplicate path')
+      expect(log).toContain('routes: account pool ok')
     } finally {
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous

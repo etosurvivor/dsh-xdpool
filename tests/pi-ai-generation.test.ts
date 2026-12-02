@@ -15,25 +15,26 @@
  * resolved-reality check that replaced it.
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   checkPiAiGeneration,
   generationOf,
+  hostPiAiAdapterRoot,
   piAiGenerationFrom,
   piAiMismatchMessage,
 } from '../pi-ai-generation.ts'
 
 /** Build a fake install tree containing `@earendil-works/pi-ai` at `version`. */
-function fakeInstall(version: string): string {
-  const root = mkdtempSync(join(tmpdir(), 'piai-gen-'))
+function fakeInstall(version: string, root = mkdtempSync(join(tmpdir(), 'piai-gen-'))): string {
   const pkgDir = join(root, 'node_modules', '@earendil-works', 'pi-ai')
   mkdirSync(pkgDir, { recursive: true })
   writeFileSync(
     join(pkgDir, 'package.json'),
-    JSON.stringify({ name: '@earendil-works/pi-ai', version }),
+    JSON.stringify({ name: '@earendil-works/pi-ai', version, exports: { '.': './index.js' } }),
     'utf8',
   )
   return root
@@ -65,9 +66,31 @@ describe('piAiGenerationFrom', () => {
     const root = mkdtempSync(join(tmpdir(), 'piai-none-'))
     expect(piAiGenerationFrom(root)).toBeUndefined()
   })
+
+  it('uses the actual ESM entry when the host loader supplies the package', () => {
+    const plugin = fakeInstall('1.5.0')
+    const host = fakeInstall('1.3.0')
+    const entry = pathToFileURL(join(host, 'node_modules', '@earendil-works', 'pi-ai', 'dist', 'index.js'))
+    expect(piAiGenerationFrom(plugin, () => entry.href)?.version).toBe('1.3.0')
+  })
 })
 
 describe('checkPiAiGeneration', () => {
+  it('compares the real host adapter tree when exports hide its manifest', () => {
+    const plugin = fakeInstall('0.85.1')
+    const host = fakeInstall('0.87.1')
+    const adapter = join(host, 'node_modules', '@deepseek-ai', 'dsh-llm-pi-ai')
+    mkdirSync(adapter, { recursive: true })
+    writeFileSync(join(adapter, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-llm-pi-ai', exports: {} }))
+    const linkParent = join(plugin, 'node_modules', '@deepseek-ai')
+    mkdirSync(linkParent, { recursive: true })
+    symlinkSync(adapter, join(linkParent, 'dsh-llm-pi-ai'), 'junction')
+
+    expect(checkPiAiGeneration(plugin, hostPiAiAdapterRoot(plugin))).toMatchObject({
+      kind: 'mismatched', plugin: { version: '0.85.1' }, host: { version: '0.87.1' },
+    })
+  })
+
   it('aligns when both sides are the same generation', () => {
     const plugin = fakeInstall('0.85.1')
     const host = fakeInstall('0.85.3')

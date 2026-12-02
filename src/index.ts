@@ -109,7 +109,7 @@ import type {
   PoolWebRelayPatch,
   PoolWebRelayStatus,
 } from './status-paths.ts'
-import { describeError, recordStartupNote } from './diagnostics.ts'
+import { describeError, recordStartupNote, registerWebRouteFamily } from './diagnostics.ts'
 import { recoverCompactionStream } from './compaction-recovery.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
 import { probeModelConnectivity } from './model-probe.ts'
@@ -295,21 +295,6 @@ import { fileURLToPath } from 'node:url'
  * package root is its parent. Used as one side of the pi-ai generation check.
  */
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
-/**
- * The host's own module directory, the tree its `PiAiAdapter` resolves from.
- *
- * Reached from the host package this plugin is loaded by: walking up from a
- * `@deepseek-ai/dsh-llm-pi-ai` import lands in the host's `node_modules`, which
- * is where the HOST generation actually lives. The plugin's own tree is the
- * other side; comparing one tree with itself would always agree.
- */
-const HOST_MODULE_ROOT = ((): string => {
-  try {
-    return fileURLToPath(new URL('../../node_modules/@deepseek-ai/dsh-llm-pi-ai/', import.meta.url))
-  } catch {
-    return ''
-  }
-})()
 export { XDPOOL_PROVIDER, createWorkBuddyAdapter, type WorkBuddyAdapter } from './adapter.ts'
 export { createWorkBuddyShim, type WorkBuddyShim } from './shim.ts'
 export {
@@ -324,7 +309,7 @@ export {
   type WorkBuddyCredential,
 } from './accounts.ts'
 export { WorkBuddyCatalog, FALLBACK_WORKBUDDY_MODELS, type WorkBuddyModelInfo } from './catalog.ts'
-import { checkPiAiGeneration, piAiMismatchMessage } from '../pi-ai-generation.ts'
+import { checkPiAiGeneration, hostPiAiAdapterRoot, piAiMismatchMessage } from '../pi-ai-generation.ts'
 export { WorkBuddyUpstreamClient, buddyAppEvents, classifyUpstreamError, desktopAutomationCreatedEvent, desktopCanvasEvents, desktopChatEvents, parseRateLimitReset, type UpstreamErrorKind } from './upstream.ts'
 export {
   APPEARANCE_THEME_KEY, BUDDY_APP_ID, BUDDY_APP_NAME, LIBRARY_DOC_URL, LIGHTHOUSE_EXPERT_ID,
@@ -792,12 +777,19 @@ export function createCore(logger?: { warn(...args: unknown[]): void; info?(...a
  */
 function warnOnPiAiGenerationMismatch(ctx: Context): void {
   try {
-    const check = checkPiAiGeneration(PLUGIN_ROOT, HOST_MODULE_ROOT)
+    const hostRoot = hostPiAiAdapterRoot(PLUGIN_ROOT, () => import.meta.resolve('@deepseek-ai/dsh-llm-pi-ai'))
+    const check = checkPiAiGeneration(PLUGIN_ROOT, hostRoot, () => import.meta.resolve('@earendil-works/pi-ai'))
     const message = piAiMismatchMessage(check)
-    if (message !== undefined) ctx.logger.warn(message)
-  } catch {
-    // A generation check that breaks startup would be a worse bug than the
-    // mismatch it looks for.
+    if (message !== undefined) {
+      recordStartupNote(`pi-ai generation: ${message}`)
+      ctx.logger.warn(message)
+    } else if (check.kind === 'aligned') {
+      recordStartupNote(`pi-ai generation: aligned at ${check.generation}`)
+    } else {
+      recordStartupNote('pi-ai generation: unknown (one or both versions could not be read)')
+    }
+  } catch (error: unknown) {
+    recordStartupNote(`pi-ai generation check failed: ${describeError(error)}`)
   }
 }
 /**
@@ -1672,13 +1664,13 @@ function canonicalJson(value: unknown): string {
      * A closure rather than a direct reference because the routes are mounted before the
      * adapters exist, and the value they need is only known afterwards.
      */
-    registerAstudioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerAccioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerMonkeycodeRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerBaizhiRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerAutoclawRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerMagicrewRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerMarvisRoutes(webCtx, {
+    registerWebRouteFamily('astudio', () => registerAstudioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('accio', () => registerAccioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('monkeycode', () => registerMonkeycodeRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('baizhi', () => registerBaizhiRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('autoclaw', () => registerAutoclawRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('magicrew', () => registerMagicrewRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts }))
+    registerWebRouteFamily('marvis', () => registerMarvisRoutes(webCtx, {
       accounts: async () => (await readMarvisAccounts()).map(account => ({
         openid: account.openid,
         ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
@@ -1686,8 +1678,8 @@ function canonicalJson(value: unknown): string {
       })),
       adopted: () => { ownAdapterRefresherSlot.current?.() },
       trustedHosts,
-    })
-    registerDoubaoRoutes(webCtx, {
+    }))
+    registerWebRouteFamily('doubao', () => registerDoubaoRoutes(webCtx, {
       session: () => doubaoSession,
       models: { ready: doubaoModelsReady, store: doubaoModelStore, catalog: doubaoModelCatalog, changed: () => {
         channelLane.invalidate(DOUBAO_LANE_CHANNEL)
@@ -1704,9 +1696,9 @@ function canonicalJson(value: unknown): string {
         else await removeStoredAccount(id)
         adoptDoubaoSession(await readStoredSession())
       },
-    })
-    registerChannelUsageRoute(webCtx, { pool: () => current().distribution ?? 'priority' })
-    return registerPoolStatusRoute(webCtx, {
+    }))
+    registerWebRouteFamily('channel usage', () => registerChannelUsageRoute(webCtx, { pool: () => current().distribution ?? 'priority' }))
+    registerWebRouteFamily('account pool', () => registerPoolStatusRoute(webCtx, {
     pool: core.pool,
     routeLastUsed: (sessionId, chainId) => shim.routeLastUsed(sessionId, chainId),
     onPoolChanged: () => invalidateCatalog(),
@@ -2109,7 +2101,7 @@ function canonicalJson(value: unknown): string {
       // the share list itself.
       return relayDocument()
     },
-    })
+    }))
   })
   api = {
     ...core,

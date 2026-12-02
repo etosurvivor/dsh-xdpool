@@ -52,6 +52,16 @@ export function describeError(error: unknown): string {
     return String(error)
   }
 }
+
+/** A failed channel registration should leave the other Web routes available. */
+export function registerWebRouteFamily(name: string, register: () => void): void {
+  try {
+    register()
+    recordStartupNote(`routes: ${name} ok`)
+  } catch (error: unknown) {
+    recordStartupNote(`routes: ${name} failed: ${describeError(error)}`)
+  }
+}
 /**
  * Append one timestamped line. Returns the text that was written, so a caller
  * that cannot write the file can still put the same words in the host log.

@@ -112,7 +112,9 @@ describe('the status document reports the pin honestly', () => {
     return await poolWebStatus({
       pool: instance,
       catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
-      client: new WorkBuddyUpstreamClient(),
+      client: new WorkBuddyUpstreamClient({
+        fetchImpl: async () => Response.json({ code: 0, data: {} }),
+      }),
     }, region)
   }
 

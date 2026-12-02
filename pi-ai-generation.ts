@@ -23,9 +23,50 @@
  */
 
 import { createRequire } from 'node:module'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** The package whose generation must agree between plugin and host. */
 const PI_AI_PACKAGE = '@earendil-works/pi-ai'
+const HOST_ADAPTER_PACKAGE = '@deepseek-ai/dsh-llm-pi-ai'
+
+function readPackageManifest(path: string): { name?: unknown; version?: unknown } {
+  return JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown; version?: unknown }
+}
+
+function packageManifestFrom(fromDir: string, name: string, resolveEntry?: () => string): string | undefined {
+  // The Desktop loader can resolve ESM from its own tree inside app.asar even
+  // when createRequire() from the plugin's pnpm directory cannot see that tree.
+  if (resolveEntry !== undefined) {
+    try {
+      let dir = dirname(fileURLToPath(resolveEntry()))
+      while (dir !== dirname(dir)) {
+        const manifest = join(dir, 'package.json')
+        if (existsSync(manifest) && readPackageManifest(manifest).name === name) return manifest
+        dir = dirname(dir)
+      }
+    } catch {
+      // Fall through to the explicit Node search path.
+    }
+  }
+  if (fromDir === '') return undefined
+  const requireFrom = createRequire(resolve(fromDir, 'package.json'))
+  try {
+    return requireFrom.resolve(`${name}/package.json`)
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') return undefined
+    // Respect Node's lookup order when the package hides its metadata via exports.
+    const manifest = requireFrom.resolve.paths(name)?.map(dir => join(dir, name, 'package.json')).find(existsSync)
+    return manifest === undefined ? undefined : realpathSync(manifest)
+  }
+}
+
+/** Resolve the adapter peer itself, so its dependency lookup starts in the host tree. */
+export function hostPiAiAdapterRoot(pluginDir: string, resolveEntry?: () => string): string {
+  const manifest = packageManifestFrom(pluginDir, HOST_ADAPTER_PACKAGE, resolveEntry)
+  return manifest === undefined ? '' : dirname(manifest)
+}
 
 /**
  * What one resolved copy of pi-ai reports.
@@ -61,12 +102,12 @@ export function generationOf(version: string): string {
  * distinguishable: resolving plainly would return whichever copy this module
  * happens to see, the same one for both, and the comparison would always pass.
  */
-export function piAiGenerationFrom(fromDir: string): PiAiGeneration | undefined {
+export function piAiGenerationFrom(fromDir: string, resolveEntry?: () => string): PiAiGeneration | undefined {
   try {
-    const require_ = createRequire(`${fromDir.replace(/[\\/]+$/u, '')}/`)
-    const pkgPath = require_.resolve(`${PI_AI_PACKAGE}/package.json`)
-    const pkg = require_(pkgPath) as { version?: unknown; name?: unknown }
-    if (typeof pkg.version !== 'string') return undefined
+    const pkgPath = packageManifestFrom(fromDir, PI_AI_PACKAGE, resolveEntry)
+    if (pkgPath === undefined) return undefined
+    const pkg = readPackageManifest(pkgPath)
+    if (pkg.name !== PI_AI_PACKAGE || typeof pkg.version !== 'string') return undefined
     return { version: pkg.version, resolvedFrom: pkgPath }
   } catch {
     return undefined
@@ -94,8 +135,8 @@ export type PiAiGenerationCheck =
  * `hostDir` should be a directory inside the host install (its own
  * `node_modules`), so the two resolutions walk different trees.
  */
-export function checkPiAiGeneration(pluginDir: string, hostDir: string): PiAiGenerationCheck {
-  const plugin = piAiGenerationFrom(pluginDir)
+export function checkPiAiGeneration(pluginDir: string, hostDir: string, resolvePluginEntry?: () => string): PiAiGenerationCheck {
+  const plugin = piAiGenerationFrom(pluginDir, resolvePluginEntry)
   const host = piAiGenerationFrom(hostDir)
   if (plugin === undefined || host === undefined) return { kind: 'unknown' }
   if (generationOf(plugin.version) === generationOf(host.version)) {

@@ -385,8 +385,8 @@ function isChannelPackSource(path: string): boolean {
  *
  * Ordering, highest first:
  *
- * 1. the live file the desktop app is signed in with;
- * 2. a credential minted by our own channel-pack sign-in;
+ * 1. a credential from the user's browser sign-in;
+ * 2. the live file the desktop app is signed in with;
  * 3. the credential the upstream issued most recently (`lastRefreshAtMs`);
  * 4. the longer stored expiry, as a fallback for documents that carry no issue
  *    time (the plugin's own refreshed copy, older builds).
@@ -396,18 +396,13 @@ function isChannelPackSource(path: string): boolean {
  * later than the token that actually works. Selecting on it made every upstream
  * call return 401 while a perfectly good credential sat in the same directory.
  *
- * Rank 2 exists because a scanned credential loses both of the lower tests by
- * construction: it is not the live filename, and the sign-in flow records no
- * `lastRefreshAtMs`. Ranking it below a leftover snapshot meant a user who had
- * just scanned a fresh sign-in still saw "sign-in was rejected", because the
- * abandoned file kept winning the comparison and the dead mark was never
- * cleared. The live file stays on top: that is the session the running desktop
- * app is genuinely using right now, and it is newer than anything we mint.
+ * The live filename can retain a rejected session. A browser sign-in for the
+ * same account is an explicit replacement and must survive later scans.
  */
 function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential): number {
   const rankOf = (credential: WorkBuddyCredential): number => {
-    if (isLiveAuthFile(credential.sourcePath)) return 2
-    if (isChannelPackSource(credential.sourcePath)) return 1
+    if (isChannelPackSource(credential.sourcePath)) return 2
+    if (isLiveAuthFile(credential.sourcePath)) return 1
     return 0
   }
   const aRank = rankOf(a)
@@ -2342,6 +2337,12 @@ export class WorkBuddyAccountPool {
     const account = this.accounts.find(item => item.id === accountId)
     if (account === undefined) return false
     return await this.ensureFresh(account, options?.force === true)
+  }
+
+  /** Use the same refresh logic for requests that already name one account. */
+  async freshCredential(accountId: string): Promise<WorkBuddyCredential | undefined> {
+    if (!await this.refreshAccount(accountId)) return undefined
+    return this.accounts.find(item => item.id === accountId)?.credential
   }
 
   /**

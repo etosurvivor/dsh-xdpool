@@ -282,6 +282,7 @@ interface WorkBuddyCheckinClaim {
   credit: number;
   streakDays: number;
   isStreakDay: boolean;
+  outcome?: 'already-checked-in' | 'inactive';
 }
 /**
  * Service-outage compensation offer (the "500 credits" banner on
@@ -1672,6 +1673,8 @@ export declare class WorkBuddyAccountPool {
   refreshAccount(accountId: string, options?: {
     force?: boolean;
   }): Promise<boolean>;
+  /** Use the same refresh logic for requests that already name one account. */
+  freshCredential(accountId: string): Promise<WorkBuddyCredential | undefined>;
   /**
    * Cool a whole account because the upstream REJECTED its sign-in (401/403).
    *

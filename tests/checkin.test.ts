@@ -215,6 +215,85 @@ describe('check-in route', () => {
     expect(claimedBody).toEqual({})
   })
 
+  it('refreshes the selected credential before reading or claiming check-in', async () => {
+    const calls: string[] = []
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname
+        if (path.endsWith('/token/refresh')) {
+          calls.push('refresh')
+          return jsonResponse(JSON.stringify({ code: 0, data: { accessToken: 'new-token', expiresIn: 3600 } }))
+        }
+        const headers = new Headers(init?.headers)
+        expect(headers.get('Authorization')).toBe('Bearer new-token')
+        expect(headers.get('X-Product-Code')).toBe('workbuddy')
+        if (path.endsWith('/checkin-activity-status')) {
+          calls.push('status')
+          return jsonResponse(checkinPayload(false))
+        }
+        expect(path).toContain('/daily-checkin')
+        calls.push('claim')
+        return jsonResponse(JSON.stringify({ code: 0, data: { credit: 100 } }))
+      }) as never,
+    })
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)], client })
+    await pool.scan()
+    const account = pool.list()[0]!
+    account.credential.expiresAtMs = Date.now() - 1
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void> | void>()
+    registerPoolStatusRoute(fakeContext(routes) as never, { pool, catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() }, client })
+
+    const res = fakeResponse()
+    await routes.get(POOL_CHECKIN_PATH)!(fakeRequest({ accountId: account.id }), res)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ claim: { credit: 100 } })
+    expect(calls).toEqual(['refresh', 'status', 'claim'])
+  })
+
+  it.each([
+    { status: 400, code: 10001, msg: '签到活动未开启或已过期', expected: { ok: true, inactive: true } },
+    { status: 200, code: 41000, msg: '', expected: { ok: true, inactive: true } },
+    { status: 200, code: 10001, msg: '', expected: { ok: true, alreadyCheckedIn: true, claim: { credit: 0 } } },
+  ])('translates a late check-in result $status/$code', async ({ status, code, msg, expected }) => {
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)] })
+    await pool.scan()
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (url: string | URL | Request) => String(url).includes('daily-checkin')
+        ? jsonResponse(JSON.stringify({ code, msg }), status)
+        : jsonResponse(checkinPayload(false))) as never,
+    })
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void> | void>()
+    registerPoolStatusRoute(fakeContext(routes) as never, { pool, catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() }, client })
+
+    const res = fakeResponse()
+    await routes.get(POOL_CHECKIN_PATH)!(fakeRequest({ accountId: pool.list()[0]!.id }), res)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject(expected)
+  })
+
+  it.each([
+    { status: 401, code: 1, expected: 409, error: '网页登录' },
+    { status: 403, code: 11140, expected: 500, error: 'risk_blocked' },
+  ])('preserves a real rejection $status/$code without attempting a claim', async ({ status, code, expected, error }) => {
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)] })
+    await pool.scan()
+    let calls = 0
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async () => {
+        calls += 1
+        return jsonResponse(JSON.stringify({ code, msg: 'rejected' }), status)
+      }) as never,
+    })
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void> | void>()
+    registerPoolStatusRoute(fakeContext(routes) as never, { pool, catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() }, client })
+
+    const res = fakeResponse()
+    await routes.get(POOL_CHECKIN_PATH)!(fakeRequest({ accountId: pool.list()[0]!.id }), res)
+    expect(res.status).toBe(expected)
+    expect(res.body).toMatchObject({ error: expect.stringContaining(error) })
+    expect(calls).toBe(1)
+  })
+
   it('refuses a claim without an explicit accountId', async () => {
     const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(2)] })
     await pool.scan()

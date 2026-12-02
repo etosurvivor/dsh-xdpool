@@ -54,6 +54,7 @@ export interface PackAccountEntry {
   enabled?: unknown
   credentialRef?: unknown
   expiresAt?: unknown
+  createdAt?: unknown
 }
 
 /** The credential document behind `credentialRef`, snake_cased by the pack. */
@@ -119,6 +120,7 @@ export function packCredentialToWorkBuddy(
   const refName = text(entry.credentialRef) ?? text(entry.id) ?? provider
   const domain = text(document.domain) ?? PACK_CHANNEL_DOMAINS[provider] ?? ''
   const expiresAtMs = expiryToMs(document.expires_at) || expiryToMs(entry.expiresAt)
+  const signedInAtMs = expiryToMs(entry.createdAt)
   const nickname = text(document.nickname) ?? text(entry.nickname)
   const uid = text(document.user_id)
   // Resolved once. Written as `text(…) === undefined ? {} : { enterpriseId: text(…) }`
@@ -132,6 +134,7 @@ export function packCredentialToWorkBuddy(
     // exactly the accounts a user just scanned in.
     refreshToken: text(document.refresh_token) ?? '',
     expiresAtMs,
+    ...signedInAtMs > 0 ? { lastRefreshAtMs: signedInAtMs } : {},
     ...expiryToMs(document.refresh_expires_at) > 0
       ? { refreshExpiresAtMs: expiryToMs(document.refresh_expires_at) }
       : {},

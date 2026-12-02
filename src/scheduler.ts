@@ -26,7 +26,7 @@
 
 import type { WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
 import { randomUUID } from 'node:crypto'
-import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
+import { isAlreadyCheckin, isCheckinSessionRejected, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
 import {
   APPEARANCE_THEME_KEY, LIGHTHOUSE_EXPERT_ID, automationChain, appearanceChain, buddyAppChain,
@@ -1279,6 +1279,13 @@ export class WorkBuddyScheduler {
       try {
         switch (kind) {
           case 'checkin': {
+              const credential = await this.pool.freshCredential(account.id)
+              const signInMessage = 'WorkBuddy 登录已失效，请在账号池点「网页登录」重新授权。'
+              if (credential === undefined) throw new Error(signInMessage)
+              const skipInactive = (): void => {
+                this.logger.info?.(`automation checkin ${account.label}: no check-in activity on this gateway, skipped`)
+                items.push({ title: '每日签到', status: 'skipped', note: 'this gateway runs no check-in activity' })
+              }
               // READ the state before spending a claim.
               //
               // The claim endpoint is idempotent — a repeat pays 0 and answers
@@ -1297,7 +1304,7 @@ export class WorkBuddyScheduler {
               let alreadyDone = false
               let activityClosed = false
               try {
-                const status = await this.client.fetchCheckinStatus(account.credential)
+                const status = await this.client.fetchCheckinStatus(credential)
                 alreadyDone = status.todayCheckedIn === true
                 // `active: false` means the gateway runs no check-in activity at
                 // all — the international one answers exactly this. Skip the
@@ -1307,6 +1314,10 @@ export class WorkBuddyScheduler {
                 // must fall through to the claim path, not be read as "closed".
                 activityClosed = status.active === false
               } catch (error: unknown) {
+                if (isCheckinSessionRejected(error)) {
+                  this.pool.penalizeCredentialDead(account.id)
+                  throw new Error(signInMessage, { cause: error })
+                }
                 this.logger.warn?.(`automation checkin ${account.label}: status read failed, claiming anyway:`, error)
               }
               if (alreadyDone) {
@@ -1314,12 +1325,15 @@ export class WorkBuddyScheduler {
                 break
               }
               if (activityClosed) {
-                this.logger.info?.(`automation checkin ${account.label}: no check-in activity on this gateway, skipped`)
-                items.push({ title: '每日签到', status: 'skipped', note: 'this gateway runs no check-in activity' })
+                skipInactive()
                 break
               }
               try {
-                const claim = await this.client.claimDailyCheckin(account.credential)
+                const claim = await this.client.claimDailyCheckin(credential)
+                if (claim.outcome === 'inactive') {
+                  skipInactive()
+                  break
+                }
                 // Check-in pays credits, so it belongs in the earnings ledger. A
                 // repeat check-in pays 0, which records as a no-op.
                 this.recordEarnings(account.id, today, { checkinCredit: claim.credit })
@@ -1334,9 +1348,12 @@ export class WorkBuddyScheduler {
                 // make a healthy account look broken. Same for "the activity is
                 // not running here" — nothing was collected, but nothing broke.
                 if (isCheckinUnavailable(error)) {
-                  this.logger.info?.(`automation checkin ${account.label}: no check-in activity on this gateway, skipped`)
-                  items.push({ title: '每日签到', status: 'skipped', note: 'this gateway runs no check-in activity' })
+                  skipInactive()
                   break
+                }
+                if (isCheckinSessionRejected(error)) {
+                  this.pool.penalizeCredentialDead(account.id)
+                  throw new Error(signInMessage, { cause: error })
                 }
                 if (!isAlreadyCheckin(error)) throw error
                 this.logger.info?.(`automation checkin ${account.label}: already done today`)

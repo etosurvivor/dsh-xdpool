@@ -45,6 +45,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   POOL_CHANNELS_PATH,
+  POOL_RESCAN_PATH,
   POOL_DOUBAO_SESSION_PATH,
   ROUTE_OWNED_ELSEWHERE,
   type PoolWebChannel,
@@ -62,6 +63,9 @@ import { channelIcon, channelInitials } from './channel-icons.ts'
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 export interface ChannelsPageProps {
   readonly regionAccountCounts?: Readonly<Record<string, number>> | undefined
+  readonly initialLoginChannel?: string | undefined
+  readonly onInitialLoginStarted?: (() => void) | undefined
+  readonly onWorkBuddyPoolChanged?: ((channelId: string) => void) | undefined
   t?: Translate | undefined
 }
 /** How often a login in flight is checked, in milliseconds. */
@@ -315,6 +319,25 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     setUi(prev => ({ ...prev, [channelId]: { phase: 'done', message } }))
     setActive(prev => (prev === channelId ? undefined : prev))
   }, [])
+  const finishPackSignIn = useCallback(async (channelId: string): Promise<void> => {
+    const attempt = attempts.current.get(channelId)
+    let message: string | undefined
+    if (channelId === 'buddy' || channelId === 'workbuddy') {
+      try {
+        const response = await fetch(POOL_RESCAN_PATH, {
+          method: 'POST', credentials: 'same-origin',
+        })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        _props.onWorkBuddyPoolChanged?.(channelId)
+      } catch {
+        message = '网页已授权。账号池同步失败，请回账号池点「重新检测账号」。'
+      }
+    }
+    if (!mounted.current || attempts.current.get(channelId) !== attempt) return
+    finishDone(channelId, message)
+    invalidateProviderStatusCache()
+    refresh()
+  }, [_props.onWorkBuddyPoolChanged, finishDone, refresh])
   const fail = useCallback((channelId: string, message: string, via?: ChannelUiState['via']): void => {
     setUi(prev => ({ ...prev, [channelId]: { phase: 'failed', message, via } }))
   }, [])
@@ -327,6 +350,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   const watch = useCallback(
     (channel: PoolWebChannel, accountId: string, startedAt: number): void => {
       stopPolling(channel.id)
+      const attempt = attempts.current.get(channel.id)
       const tick = async (): Promise<void> => {
         if (!mounted.current) return stopPolling(channel.id)
         if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
@@ -342,7 +366,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           void cause
           return
         }
-        if (!mounted.current) return
+        if (!mounted.current || attempts.current.get(channel.id) !== attempt || !timers.current.has(channel.id)) return
         if (!envelope.ok) return
         const answer = pollFrom(envelope)
         if (!answer.done) return
@@ -351,18 +375,11 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           fail(channel.id, zh(answer.error, '登录失败，可以再试一次。'), 'pack')
           return
         }
-        finishDone(channel.id)
-        /*
-          账号数缓存作废 —— 登录通道刚刚多了一个账号，
-          账号池那边若还拿着 30 秒前的计数，会显示旧的数字，
-          看起来就像「登上了但池子没同步」。
-        */
-        invalidateProviderStatusCache()
-        refresh()
+        await finishPackSignIn(channel.id)
       }
       timers.current.set(channel.id, window.setInterval(() => { void tick() }, POLL_INTERVAL_MS))
     },
-    [fail, finishDone, refresh, stopPolling],
+    [fail, finishPackSignIn, stopPolling],
   )
   const signIn = useCallback(
     async (channel: PoolWebChannel, startCount: number, loginType?: 'QC' | 'WX'): Promise<void> => {
@@ -475,6 +492,15 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     }
     void signIn(channel, countFor(channel))
   }, [countFor, signIn, startPaste])
+  const initialLoginStarted = useRef(false)
+  useEffect(() => {
+    if (initialLoginStarted.current || _props.initialLoginChannel === undefined) return
+    const channel = status?.channels.find(item => item.id === _props.initialLoginChannel)
+    if (channel === undefined) return
+    initialLoginStarted.current = true
+    _props.onInitialLoginStarted?.()
+    start(channel)
+  }, [_props.initialLoginChannel, _props.onInitialLoginStarted, start, status])
   const cancel = useCallback((channelId: string): void => {
     stopPolling(channelId)
     bump(channelId)
@@ -489,16 +515,15 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   const checkNow = useCallback(async (channel: PoolWebChannel): Promise<void> => {
     const current = ui[channel.id] ?? IDLE
     if (current.via === 'pack' && current.accountId !== undefined) {
+      const attempt = attempts.current.get(channel.id)
       try {
         const envelope = await callPack('login.poll', { provider: channel.id, accountId: current.accountId })
-        if (!mounted.current) return
+        if (!mounted.current || attempts.current.get(channel.id) !== attempt || !timers.current.has(channel.id)) return
         if (envelope.ok) {
           const answer = pollFrom(envelope)
           if (answer.done && answer.success !== false) {
             stopPolling(channel.id)
-            finishDone(channel.id)
-            invalidateProviderStatusCache()
-            refresh()
+            await finishPackSignIn(channel.id)
             return
           }
           if (answer.done) {
@@ -529,7 +554,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
       ...prev,
       [channel.id]: { ...(prev[channel.id] ?? IDLE), message: '还没检测到登录完成。在窗口里登录好之后再点一次。' },
     }))
-  }, [bump, connected, fail, finishDone, loadConnected, loadOwn, refresh, stopPolling, ui])
+  }, [bump, connected, fail, finishDone, finishPackSignIn, loadConnected, loadOwn, stopPolling, ui])
   /**
    * 提交一次粘贴的凭据。
    *

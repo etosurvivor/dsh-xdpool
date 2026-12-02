@@ -508,6 +508,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
   ] as const
   /** 中栏选中的渠道 id；空则由 ChannelPoolSection 退回第一家。 */
   const [selectedChannel, setSelectedChannel] = useState<string>('')
+  const [initialLoginChannel, setInitialLoginChannel] = useState<string | undefined>(undefined)
   const [page, setPage] = useState<string>(
     () => initialShellTab(rememberedShellTab(), shellTabs) ?? 'pool',
   )
@@ -864,14 +865,20 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
         body: JSON.stringify({ accountId }),
       })
       const body = await response.json().catch(() => undefined) as
-        | { claim?: { credit?: number }; error?: string }
+        | { claim?: { credit?: number }; alreadyCheckedIn?: boolean; inactive?: boolean; error?: string }
         | undefined
       if (!response.ok) throw new Error(body?.error ?? `HTTP ${response.status}`)
       await refresh(region)
       const credit = body?.claim?.credit ?? 0
       if (mounted.current) {
-        setFlash(t?.('row.checkinClaimedReward', { credit: formatNumber(credit) })
-          ?? `Claimed +${formatNumber(credit)} credits`)
+        if (body?.inactive === true) {
+          setFlash(t?.('row.checkinInactive') ?? 'Check-in not available for this account')
+        } else if (body?.alreadyCheckedIn === true) {
+          setFlash(t?.('row.checkinClaimed') ?? 'Checked in today')
+        } else {
+          setFlash(t?.('row.checkinClaimedReward', { credit: formatNumber(credit) })
+            ?? `Claimed +${formatNumber(credit)} credits`)
+        }
       }
     } catch (cause: unknown) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
@@ -1553,6 +1560,17 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
               <div className="sec-actions">
                 <button
                   type="button"
+                  className="btn btn-primary"
+                  disabled={!settingsWritable}
+                  onClick={() => {
+                    setInitialLoginChannel(REGION_CHANNEL_BY_REGION[region])
+                    setPage('channels')
+                  }}
+                >
+                  {t?.('row.workBuddyWebLogin') ?? 'Sign in on the web'}
+                </button>
+                <button
+                  type="button"
                   className="btn"
                   disabled={busyRegion !== undefined}
                   aria-busy={busyRegion === region}
@@ -1581,20 +1599,8 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                     {t?.('row.regionEmptyTitle', { region: card.regionLabel })
                       ?? t?.('row.regionEmpty') ?? 'No account yet'}
                   </p>
-                  <div className="dsm-xdpool-empty-steps">
-                    <p className="dsm-xdpool-empty-steps-title">
-                      {t?.('row.regionHowToTitle', { region: card.regionLabel })
-                        ?? `How to sign in to the ${card.regionLabel} version`}
-                    </p>
-                    <ol className="dsm-xdpool-empty-list">
-                      <li>{t?.('row.regionHowTo1') ?? ''}</li>
-                      <li>{t?.('row.regionHowTo2') ?? ''}</li>
-                      <li>{t?.('row.regionHowTo3') ?? ''}</li>
-                      <li>{t?.('row.regionHowTo4') ?? ''}</li>
-                    </ol>
-                  </div>
                   <p className="dsm-xdpool-empty-note">
-                    {t?.('row.regionHowToNote') ?? ''}
+                    {t?.('row.regionWebLoginHint') ?? 'Sign in on the web to add a WorkBuddy account for this region.'}
                   </p>
                 </div>
               : card.accountCount === 0
@@ -1925,7 +1931,10 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       avatar={POOL_CARD_AVATAR}
       tabs={shellTabs}
       active={page}
-      onSelect={setPage}
+      onSelect={next => {
+        setInitialLoginChannel(undefined)
+        setPage(next)
+      }}
       /* 账号池是三列（有中栏），其余六页是两列 */
       wide={page !== 'pool'}
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */
@@ -1953,7 +1962,13 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       }
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
-        : page === 'channels' ? <ChannelsPage t={t} regionAccountCounts={Object.fromEntries(Object.entries(regionViews).map(([id, view]) => [id, view.accountCount]))} />
+        : page === 'channels' ? <ChannelsPage
+          t={t}
+          initialLoginChannel={initialLoginChannel}
+          onInitialLoginStarted={() => { setInitialLoginChannel(undefined) }}
+          onWorkBuddyPoolChanged={channelId => { void refresh(channelId === REGION_CHANNEL_BY_REGION.cn ? 'cn' : 'global') }}
+          regionAccountCounts={Object.fromEntries(Object.entries(regionViews).map(([id, view]) => [id, view.accountCount]))}
+        />
           : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />
@@ -2122,7 +2137,7 @@ function AccountBlock({
           : null}
         {isDead
           ? <span className="dsm-xdpool-account-meta dsm-xdpool-account-meta-dead">
-              {t?.('row.credentialDeadHint') ?? 'Sign in again in the WorkBuddy desktop app to restore it'}
+              {t?.('row.credentialDeadHint') ?? 'The upstream rejected this sign-in. Use web sign-in above and choose the same account.'}
             </span>
           : null}
         {modelCooldowns.length > 0

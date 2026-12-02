@@ -151,6 +151,7 @@ export interface WorkBuddyCheckinClaim {
   credit: number
   streakDays: number
   isStreakDay: boolean
+  outcome?: 'already-checked-in' | 'inactive'
 }
 
 /**
@@ -343,6 +344,8 @@ const CHECKIN_UNAVAILABLE_MARKERS = [
   'not active',
   'activity is not open',
 ]
+const CHECKIN_ALREADY_CODES = new Set([1001, 10001])
+const CHECKIN_INACTIVE_CODES = new Set([1002, 1003, 40901, 41000])
 
 /**
  * Whether a claim failure means "this gateway runs no check-in activity".
@@ -810,11 +813,31 @@ function billingHeaders(credential: WorkBuddyCredential): Record<string, string>
   return headers
 }
 
+function checkinHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  return {
+    ...billingHeaders(credential),
+    'X-Product': 'SaaS',
+    'X-Product-Code': 'workbuddy',
+    'User-Agent': DESKTOP_UA,
+  }
+}
+
 /** One JSON-envelope response from the upstream, already unwrapped. */
 interface Envelope {
   code: number
   msg: string
   data: unknown
+}
+
+function checkinOutcome(response: Response, envelope: Envelope): WorkBuddyCheckinClaim['outcome'] {
+  if (response.ok && envelope.code === 0) return undefined
+  if (!response.ok && response.status !== 400) return undefined
+  // Some international realms also use 10001 when the activity is closed.
+  if (isCheckinUnavailable(envelope.msg)) return 'inactive'
+  if (isAlreadyCheckin(envelope.msg)) return 'already-checked-in'
+  if (response.ok && CHECKIN_INACTIVE_CODES.has(envelope.code)) return 'inactive'
+  if (response.ok && CHECKIN_ALREADY_CODES.has(envelope.code)) return 'already-checked-in'
+  return undefined
 }
 
 /**
@@ -848,6 +871,11 @@ export function isGatewayRejectionError(error: unknown): boolean {
   return message.startsWith(GATEWAY_REJECTION_MESSAGE)
 }
 
+export function isCheckinSessionRejected(error: unknown): boolean {
+  return isGatewayRejectionError(error)
+    || (error instanceof Error && error.message.startsWith('workbuddy upstream session_dead (http '))
+}
+
 async function readEnvelope(response: Response): Promise<Envelope> {
   const text = await response.text()
   if (isGatewayHtmlRejection(response.status, text)) {
@@ -877,7 +905,7 @@ async function readEnvelope(response: Response): Promise<Envelope> {
 
 /** Fail an envelope whose business code is non-zero, classified like HTTP errors. */
 function envelopeError(status: number, envelope: Envelope): Error {
-  const kind = classifyUpstreamError(status, envelope.msg)
+  const kind = classifyUpstreamError(status, JSON.stringify({ code: envelope.code, msg: envelope.msg }))
   return new Error(`workbuddy upstream ${kind} (http ${status}): ${envelope.msg.slice(0, 160)}`)
 }
 
@@ -1961,19 +1989,20 @@ export class WorkBuddyUpstreamClient {
   async fetchCheckinStatus(credential: WorkBuddyCredential): Promise<WorkBuddyCheckinStatus> {
     const response = await this.fetchImpl(`${billingBase(credential)}/v2/billing/meter/checkin-activity-status`, {
       method: 'POST',
-      headers: billingHeaders(credential),
+      headers: checkinHeaders(credential),
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
     const envelope = await readEnvelope(response)
-    if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
-    const data = typeof envelope.data === 'object' && envelope.data !== null
+    const outcome = checkinOutcome(response, envelope)
+    if (outcome === undefined && (!response.ok || envelope.code !== 0)) throw envelopeError(response.status, envelope)
+    const data = outcome !== 'inactive' && typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
       : {}
     const num = (key: string): number => (typeof data[key] === 'number' ? data[key] as number : 0)
     return {
-      active: data['active'] === true,
-      todayCheckedIn: data['today_checked_in'] === true,
+      active: outcome === 'already-checked-in' || data['active'] === true,
+      todayCheckedIn: outcome === 'already-checked-in' || data['today_checked_in'] === true,
       streakDays: num('streak_days'),
       dailyCredit: num('daily_credit'),
       todayCredit: num('today_credit'),
@@ -1991,20 +2020,22 @@ export class WorkBuddyUpstreamClient {
   async claimDailyCheckin(credential: WorkBuddyCredential): Promise<WorkBuddyCheckinClaim> {
     const response = await this.fetchImpl(`${billingBase(credential)}/v2/billing/meter/daily-checkin`, {
       method: 'POST',
-      headers: billingHeaders(credential),
+      headers: checkinHeaders(credential),
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
     const envelope = await readEnvelope(response)
-    if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
+    const outcome = checkinOutcome(response, envelope)
+    if (outcome === undefined && (!response.ok || envelope.code !== 0)) throw envelopeError(response.status, envelope)
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
       : {}
     const numberField = (key: string): number => typeof data[key] === 'number' ? data[key] as number : 0
     return {
-      credit: numberField('credit'),
+      credit: outcome === undefined ? numberField('credit') : 0,
       streakDays: numberField('streak_days'),
       isStreakDay: data['is_streak_day'] === true,
+      ...(outcome === undefined ? {} : { outcome }),
     }
   }
 

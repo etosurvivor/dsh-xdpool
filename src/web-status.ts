@@ -23,7 +23,7 @@ import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
-import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
+import { isCheckinSessionRejected, isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { RouteReading } from './route-stream.ts'
 import type { UsageSummary } from './stats.ts'
@@ -792,7 +792,9 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
   const now = Date.now()
   const cooling = account.cooldownUntilMs > now
   const deadUntil = account.credentialDeadUntilMs ?? 0
-  const credentialDead = deadUntil > now
+  const { expiresAtMs, refreshExpiresAtMs, refreshToken } = account.credential
+  const cannotRefresh = refreshToken === '' || (refreshExpiresAtMs !== undefined && refreshExpiresAtMs <= now)
+  const credentialDead = deadUntil > now || (expiresAtMs > 0 && expiresAtMs <= now && cannotRefresh)
   const modelCooldowns = Object.entries(account.modelCooldowns)
     .filter(([, until]) => until > now)
     .sort((a, b) => a[1] - b[1])
@@ -808,7 +810,7 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
     cooling,
     ...cooling ? { cooldownUntil: new Date(account.cooldownUntilMs).toISOString() } : {},
     credentialDead,
-    ...credentialDead ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
+    ...deadUntil > now ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
     ...modelCooldowns.length === 0 ? {} : { modelCooldowns },
     disabled,
     preferred,
@@ -897,12 +899,18 @@ export async function poolWebStatus(
     // re-probing them on every card refresh only adds two guaranteed 401s per
     // account (and a wall of red text the user cannot act on beyond signing in).
     if (!row.cooling && row.credentialDead !== true) {
+      const credential = await deps.pool.freshCredential(account.id)
+      if (credential === undefined) {
+        Object.assign(row, { credentialDead: true })
+        rows.push(row)
+        continue
+      }
       // Tracked locally as well as on the row: TypeScript keeps `row.credentialDead`
       // narrowed to false here, and the check-in probe below must see the mark
       // this iteration just made.
       let deadNow = false
       try {
-        const credits = await deps.client.fetchCredits(account.credential)
+        const credits = await deps.client.fetchCredits(credential)
         // Feed the pool too: the reserve check reads the last known balance, and
         // the card refresh is the most frequent place we learn it. The expiry
         // travels with it, because `expiry` mode sorts on it.
@@ -934,7 +942,7 @@ export async function poolWebStatus(
       // guaranteed 401 — so the second probe is skipped, not just folded.
       if (!deadNow) {
         try {
-          const checkin = await deps.client.fetchCheckinStatus(account.credential)
+          const checkin = await deps.client.fetchCheckinStatus(credential)
           const web: PoolWebCheckin = {
             active: checkin.active,
             todayCheckedIn: checkin.todayCheckedIn,
@@ -1198,22 +1206,34 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!originTrusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        const signInMessage = '这个账号的登录已失效，请在 WorkBuddy 账号池点「网页登录」重新授权。'
+        let accountId: string | undefined
         try {
           const body = await readJsonBody(req)
-          const accountId = typeof body['accountId'] === 'string' ? body['accountId'] : ''
-          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
-          const account = deps.pool.list().find(item => item.id === accountId)
-          if (account === undefined) return json(res, 404, { error: 'unknown account' })
-          const before = await deps.client.fetchCheckinStatus(account.credential)
+          accountId = typeof body['accountId'] === 'string' ? body['accountId'] : undefined
+          if (!accountId) return json(res, 400, { error: 'accountId is required' })
+          if (!deps.pool.list().some(item => item.id === accountId)) return json(res, 404, { error: 'unknown account' })
+          const credential = await deps.pool.freshCredential(accountId)
+          if (credential === undefined) return json(res, 409, { error: signInMessage })
+          const before = await deps.client.fetchCheckinStatus(credential)
           // Second guard: never re-claim a reward the status already reports as
           // collected. Protects against a double-click or a stale card.
-          if (!before.active) return json(res, 409, { error: 'check-in activity is not active' })
+          if (!before.active) return json(res, 200, { ok: true, inactive: true })
           if (before.todayCheckedIn) {
             return json(res, 200, { ok: true, alreadyCheckedIn: true, claim: { credit: 0, streakDays: before.streakDays, isStreakDay: before.isStreakDay } })
           }
-          const claim = await deps.client.claimDailyCheckin(account.credential)
-          json(res, 200, { ok: true, claim })
+          const claim = await deps.client.claimDailyCheckin(credential)
+          if (claim.outcome === 'inactive') return json(res, 200, { ok: true, inactive: true })
+          json(res, 200, {
+            ok: true,
+            claim,
+            ...(claim.outcome === 'already-checked-in' ? { alreadyCheckedIn: true } : {}),
+          })
         } catch (error: unknown) {
+          if (accountId !== undefined && isCheckinSessionRejected(error)) {
+            deps.pool.penalizeCredentialDead(accountId)
+            return json(res, 409, { error: signInMessage })
+          }
           json(res, 500, { error: safeMessage(error) })
         }
       },

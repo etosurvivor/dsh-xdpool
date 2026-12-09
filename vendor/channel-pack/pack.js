@@ -32771,12 +32771,30 @@ function contentToText(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-function serializeMessages(messages) {
+function openAiFunctionTool(tool) {
+  const fn = tool.function ?? tool;
+  return {
+    type: "function",
+    function: {
+      name: fn.name,
+      ...typeof fn.description === "string" && fn.description !== "" ? { description: fn.description } : {},
+      ...fn.parameters !== void 0 ? { parameters: fn.parameters } : {}
+    }
+  };
+}
+function serializeMessages(messages, imageUrls) {
   const normalized = normalizeHarnessMessages(messages);
   const wire = [];
+  let pendingToolImages = [];
+  const flushToolImages = () => {
+    if (pendingToolImages.length === 0) return;
+    wire.push({ role: "user", content: [{ type: "text", text: TOOL_RESULT_IMAGE_TEXT }, ...pendingToolImages] });
+    pendingToolImages = [];
+  };
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
   for (const message2 of normalized) {
     if (message2.role === "assistant") {
+      flushToolImages();
       const content2 = stripCourseLeakFromHistoryContent(
         message2.role,
         Array.isArray(message2.content) ? message2.content : []
@@ -32800,22 +32818,31 @@ function serializeMessages(messages) {
       continue;
     }
     if (message2.role === "system") {
+      flushToolImages();
       wire.push({ role: "system", content: contentToText(message2.content) });
       continue;
     }
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
-    const text = contentToText(message2.content);
-    if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
+      const parts = imageUrls !== void 0 && Array.isArray(result.content) ? userContentParts(result.content, imageUrls) : void 0;
+      if (parts !== void 0) pendingToolImages.push(...parts.filter((part) => part.type === "image_url"));
       wire.push({
         role: "tool",
         tool_call_id: String(result.toolCallId),
         content: contentToText(result.content) || "(no output)"
       });
     }
+    const regular = content.filter((block) => block?.type !== "tool-result");
+    const parts = imageUrls === void 0 ? void 0 : userContentParts(regular, imageUrls);
+    const text = contentToText(message2.content);
+    if (parts !== void 0 || text.length > 0 || toolResults.length === 0) {
+      flushToolImages();
+      wire.push({ role: "user", content: parts ?? text });
+    }
   }
+  flushToolImages();
   return wire;
 }
 function isDeepseekV4Model(model) {
@@ -33348,18 +33375,30 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    const messages = serializeMessages(options.messages);
+    const imageRefs = new Map();
+    for (const message2 of normalizeHarnessMessages(options.messages)) {
+      if (Array.isArray(message2.content)) collectImages(message2.content, imageRefs);
+    }
+    let imageUrls;
+    if (imageRefs.size > 0) {
+      if (!modalitiesFor(options.model).includes("image")) {
+        throw new LlmError2(`codearts: 模型 ${options.model} 不支持图片输入`, "UNSUPPORTED_CONTENT");
+      }
+      imageUrls = new Map();
+      for (const [id, attachment] of imageRefs) {
+        const image = await projectRequestImage(attachment, { readImageRequest: this.options.readImageRequest })
+          ?? await this.options.readImage?.(attachment);
+        if (image === void 0 || image.data.byteLength > REQUEST_IMAGE_MAX_BYTES) {
+          throw new LlmError2("codearts: 无法读取附件图片或图片超过 2 MB", "UNSUPPORTED_CONTENT");
+        }
+        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
+      }
+    }
+    const messages = serializeMessages(options.messages, imageUrls);
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
-    const tools = options.tools?.map((tool) => ({
-      type: "function",
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters
-      }
-    }));
+    const tools = options.tools?.map(openAiFunctionTool);
     let wireTools = tools;
     if (wireTools !== void 0 && needsDsmlToolMode(options.model, wireTools.map((tool) => tool.function.name))) {
       messages.splice(messages.findIndex((m) => m.role === "system") + 1, 0, { role: "system", content: buildDsmlSystemPrompt(wireTools) });
@@ -43032,14 +43071,7 @@ var LoomyAdapter = class extends LlmAdapter7 {
       ...options.stop !== void 0 && options.stop.length > 0 ? { stop: options.stop } : {},
       ...effort !== void 0 ? { reasoning_effort: effort } : {},
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
-          }
-        }))
+        tools: options.tools.map(openAiFunctionTool)
       } : {}
     });
     const send = async (token) => {
@@ -43465,14 +43497,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       // ⚠️ tools 必须真的下发到请求体**顶层**：Qoder/TRAE 都因漏发而让模型
       // 在正文里臆造 XML 工具调用，harness 认不出 → 任务终止。
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
-          }
-        }))
+        tools: options.tools.map(openAiFunctionTool)
       } : {},
       // 思考档位（开 / 关）。⚠️ **必须在 `extra_body` 内** —— 实测放顶层会被忽略
       //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
@@ -44226,11 +44251,21 @@ async function fetchAuthState(fetcher = fetch, signal, product = CODEBUDDY) {
     [HTTP_HEADER_NO_DEPARTMENT_INFO]: "true",
     "User-Agent": product.userAgent
   };
-  const { status, body } = await request("POST", url, headers, {
+  const options = {
     fetcher,
     timeoutMs: STATE_REQUEST_TIMEOUT_MS,
     ...signal !== void 0 ? { signal } : {}
-  });
+  };
+  let result;
+  try {
+    result = await request("POST", url, headers, options);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // [heybash-buddy-auth-state-retry] A transient network failure must not end
+    // sign-in before an authorization address can be opened.
+    result = await request("POST", url, headers, options);
+  }
+  const { status, body } = result;
   if (status !== 200) {
     throw new Error(`auth/state HTTP ${status}: ${responseMessage(body)}`);
   }
@@ -60767,13 +60802,24 @@ function accountDisplayIdentity(account, provider, credential) {
   const details = credential ?? {};
   const accountLabel = plain(details.account_label);
   const name = plain(details.account_name) ?? (accountLabel !== void 0 && !/^(id:|设备)/.test(accountLabel) ? accountLabel : void 0);
-  const phone = plain(details.phone) ?? (provider === ZCODE.id ? phoneFromUserId(details.user_id, true) : void 0);
+  const phoneText = (value) => typeof value === "string" && /^\+?[\d*][\d* ()-]{5,23}$/u.test(value.trim()) ? value.trim() : void 0;
+  const storedPhone = phoneText(details.phone);
+  const storedMobile = phoneText(details.mobile);
+  const nicknamePhone = typeof details.nickname === "string" && /^1[3-9]\d[\d*]{8}$/u.test(details.nickname.trim())
+    ? details.nickname.trim() : void 0;
+  const phone = plain(storedPhone) ?? plain(storedMobile)
+    ?? (provider === ZCODE.id ? phoneFromUserId(details.user_id, true) : void 0)
+    ?? plain(nicknamePhone) ?? storedPhone ?? storedMobile ?? nicknamePhone;
   const id = plain(details.uid) ?? plain(details.user_id) ?? plain(details.account_id);
-  const nickname = name ?? phone ?? plain(details.email)
+  const nickname = name ?? plain(phone) ?? plain(details.email)
     ?? (provider === TRAE.id ? id : void 0)
     ?? plain(details.nickname) ?? plain(account.nickname) ?? id ?? account.id;
-  if (provider !== ZCODE.id) return { nickname };
-  return { nickname, ...(name !== void 0 ? { accountName: name } : {}), ...(phone !== void 0 ? { phone } : {}) };
+  return {
+    nickname,
+    ...(provider === ZCODE.id && name !== void 0 ? { accountName: name } : {}),
+    ...(phone !== void 0 ? { phone } : {}),
+    ...(id !== void 0 ? { platformAccountId: id } : {})
+  };
 }
 var PERMANENT_LOCK_PROVIDERS = /* @__PURE__ */ new Set([
   LOOMY.id,
@@ -66627,6 +66673,7 @@ async function* consumeMinimaxSse(options) {
           type: "tool-call-delta",
           index,
           id: ToolCallId8(state?.toolId ?? ""),
+          ...state?.toolName ? { name: state.toolName } : {},
           argumentsDelta: d.partial_json
         };
       }
@@ -68755,6 +68802,8 @@ function apply(ctx, config = {}) {
       if (available2) await service.refreshAccountCredential(available2.entry.credentialRef, pool, available2.entry.id);
     },
     fetchRemoteModels: () => service.refreshModels(pool),
+    readImage: makeReadImage(ctx),
+    readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool
   });
   const resolveBuddyCredentialByRef = async (refName) => {

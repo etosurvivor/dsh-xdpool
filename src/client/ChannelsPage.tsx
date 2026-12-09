@@ -138,37 +138,13 @@ const OWN_SESSION_ROUTES: Readonly<Record<string, string>> = {
   'marvis': POOL_MARVIS_SESSION_PATH,
 }
 
-/**
- * How many distinct people a channel holds.
- *
- * `account.create` in the pack appends unconditionally — it never checks whether
- * an account with the same nickname is already there — so a user who clicks
- * "add account" twice on a channel that reuses one identity ends up with two
- * rows that are the same account. The pack prunes the duplicate on disk at its
- * next mount, but this badge is a live read, so it has to do the collapsing
- * itself or the number is simply wrong.
- */
-function distinctAccounts(accounts: readonly ChannelAccount[]): readonly ChannelAccount[] {
-  const byKey = new Map<string, ChannelAccount>()
-  const order: string[] = []
-  for (const account of accounts) {
-    const nickname = (account.nickname ?? '').trim()
-    const key = nickname === '' ? `id:${account.id}` : `n:${nickname}`
-    if (!byKey.has(key)) order.push(key)
-    byKey.set(key, account)
-  }
-  return order.map(key => byKey.get(key)).filter((account): account is ChannelAccount => account !== undefined)
-}
-
 /** 一家渠道现有的账号数：pack 的账号（去重）与插件自己会话路由的账号，取大的那个。 */
 function countOf(
   channelId: string,
   accounts: readonly ChannelAccount[],
   own: Readonly<Record<string, number>>,
 ): number {
-  const pack = distinctAccounts(
-    accounts.filter(account => account.provider === channelId && account.enabled !== false),
-  ).length
+  const pack = new Set(accounts.filter(account => account.provider === channelId && account.enabled !== false).map(account => account.id)).size
   return Math.max(pack, own[channelId] ?? 0)
 }
 

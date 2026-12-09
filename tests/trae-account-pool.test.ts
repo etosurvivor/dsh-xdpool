@@ -26,18 +26,22 @@ describe('channel account identities', () => {
     return accountDisplayIdentity
   `)({ id: 'trae' }, { id: 'zcode' }) as (account: { id: string; nickname: string }, provider: string, credential: object) => Record<string, string>
 
-  it('uses the full TRAE UID when the provider only gives a masked phone', () => {
+  it('keeps the complete UID and provider-supplied phone as separate display fields', () => {
     const account = { id: 'local-id', nickname: '178******59' }
-    expect(identity(account, 'trae', { phone: account.nickname, uid: '2399135442438742' }))
-      .toEqual({ nickname: '2399135442438742' })
+    expect(identity(account, 'trae', { phone: account.nickname, uid: 'test-user-01' }))
+      .toEqual({ nickname: 'test-user-01', platformAccountId: 'test-user-01', phone: '178******59' })
   })
 
   it('shows the full stored phone without returning secrets or reusing a masked label', () => {
     const account = { id: 'local-id', nickname: '178******59' }
     expect(identity(account, 'lobsterai', { nickname: '17800000059', access_token: 'test-secret' }))
-      .toEqual({ nickname: '17800000059' })
-    expect(identity(account, 'zcode', { phone: account.nickname, user_id: '17800000059@example' }))
       .toEqual({ nickname: '17800000059', phone: '17800000059' })
+    expect(identity(account, 'trae', { phone: account.nickname, mobile: '17800000059' }))
+      .toEqual({ nickname: '17800000059', phone: '17800000059' })
+    expect(identity(account, 'zcode', { phone: account.nickname, user_id: '17800000059@example' }))
+      .toEqual({ nickname: '17800000059', phone: '17800000059', platformAccountId: '17800000059@example' })
+    expect(accountsFrom({ ok: true, value: { accounts: [{ ...account, provider: 'trae', phone: '178******59', platformAccountId: 'uid-1' }] } }))
+      .toEqual([{ ...account, provider: 'trae', phone: '178******59', platformAccountId: 'uid-1' }])
   })
 })
 

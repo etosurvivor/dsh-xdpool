@@ -65,6 +65,7 @@ import type { PaidSibling } from '../siblings.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
 import type { ModelProbeReading } from './model-facts.ts'
 import type { UsageSummary } from '../stats.ts'
+import { LocalQuotaPage } from './LocalQuotaPage.tsx'
 import { ChannelRail, ChannelRailHead, type RailEntry } from './AccountPoolShell.tsx'
 import { ChannelPoolSection } from './ChannelPoolSection.tsx'
 import { POOL_CARD_CSS } from './styles.ts'
@@ -105,7 +106,7 @@ export interface PoolCardSettingsScope {
  * the settings scope through different services. The card remains read-only
  * when a host does not provide it.
  */
-export type PoolCardProps = Partial<PoolCardInjected>
+export type PoolCardProps = Partial<PoolCardInjected> & { modeControl?: ReactNode | undefined }
 /**
  * Default context window the card offers as the "capped" choice, in tokens.
  * Mirrors the host-side DEFAULT_CONTEXT_BUDGET; declared here rather than
@@ -443,7 +444,7 @@ function tagFor(
   return undefined
 }
 /** Render pool health, per-account credits/cooldown, and the model directory. */
-export function PoolCard({ t, settingsScope }: PoolCardProps) {
+export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   // The slot tells us whether the settings document is writable; a
   // read-only scope (locked profile) renders the model rows disabled.
   const settingsWritable = settingsScope?.getSnapshot().writable === true
@@ -501,6 +502,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
     { id: 'channels', label: t?.('shell.tabChannels') ?? 'Login channels' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
+    { id: 'quota', label: t?.('shell.tabQuota') ?? '额度中心' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
     { id: 'routing', label: t?.('shell.tabRouting') ?? 'Routing' },
     { id: 'gateway', label: t?.('shell.tabGateway') ?? 'Gateway' },
@@ -1969,6 +1971,15 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
           onWorkBuddyPoolChanged={channelId => { void refresh(channelId === REGION_CHANNEL_BY_REGION.cn ? 'cn' : 'global') }}
           regionAccountCounts={Object.fromEntries(Object.entries(regionViews).map(([id, view]) => [id, view.accountCount]))}
         />
+          : page === 'quota' ? (
+            <LocalQuotaPage
+              cn={statusByRegion.cn}
+              global={statusByRegion.global}
+              usage={usage}
+              modeControl={modeControl}
+              refreshPool={() => Promise.all([refresh('cn'), refresh('global')])}
+            />
+          )
           : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />

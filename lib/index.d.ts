@@ -1756,19 +1756,6 @@ export declare class WorkBuddyAccountPool {
     lastScanAtMs: number;
   };
 }
-/**
- * Node-free constants and types shared by the Host and browser halves of the
- * Heybash settings card.
- *
- * Pool's runtime state already lives in `src/status.ts` (`buildStatus` /
- * `WorkBuddyStatus`); this module only carves the cross-domain (Host→browser)
- * JSON document into a shape that stays token-free and matches what the
- * browser card renders. Route paths are plugin-owned and mounted on the Host's
- * same-origin web server (see `src/web-status.ts`).
- *
- * @module dsh-xdpool/status-paths
- */
-/** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
 export declare const POOL_STATUS_PATH = "/plugins/dsh-xdpool/status";
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
 export declare const POOL_RESCAN_PATH = "/plugins/dsh-xdpool/accounts/rescan";
@@ -4750,6 +4737,10 @@ export declare const inject: string[];
 export declare const XDPOOL_SETTINGS_NS: SettingsNamespace;
 /** Plugin configuration. */
 export interface Config {
+  magpieMode?: boolean;
+  magpieControlUrl?: string;
+  magpieProviderMode?: 'auto' | 'own' | 'reuse';
+  quotaIndicator?: boolean;
   /** Explicit WorkBuddy desktop auth-file path override. */
   authFile?: string;
   /** Rate-limit cooldown per account, milliseconds. */

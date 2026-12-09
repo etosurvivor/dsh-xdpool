@@ -43,6 +43,7 @@ import {
   balanceAmount,
   balancePackages,
   callPack,
+  checkinDate,
   claimResultFrom,
   createdFrom,
   creditStatusesFrom,
@@ -51,6 +52,7 @@ import {
   modelsFrom,
   pollFrom,
   providerStatusesFrom,
+  readTraeCheckin,
   setChannelModelContextBudget,
   sortChannelModels,
   type ChannelBalance,
@@ -388,7 +390,7 @@ interface ChannelEntry {
  * into the row the rest of this page already knows how to draw. `undefined` means "no
  * session", which is the ordinary state before a sign-in.
  */
-async function readDoubaoAccounts(): Promise<ChannelAccount[]> {
+export async function readDoubaoAccounts(): Promise<ChannelAccount[]> {
   try {
     const response = await fetch(POOL_DOUBAO_SESSION_PATH, { credentials: 'same-origin' })
     const body = await response.json() as { accounts?: Omit<ChannelAccount, 'provider'>[]; signedIn?: boolean }
@@ -449,7 +451,7 @@ async function readDoubaoModels(): Promise<readonly { id: string; name: string; 
   }
 }
 
-async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
+export async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
   try {
     const response = await fetch(POOL_DOUBAO_QUOTA_PATH, { credentials: 'same-origin' })
     const body = await response.json().catch(() => undefined) as
@@ -492,19 +494,21 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
       const points = total !== undefined && used !== undefined ? Math.max(0, total - used) : undefined
       return {
         name: typeof window.label === 'string' && window.label !== '' ? window.label : '额度',
-        unit: '点',
-        remaining: remainingPercent,
-        ...(total === undefined ? {} : { total }),
+        unit: points === undefined ? '%' : 'credit',
+        remaining: points ?? remainingPercent,
+        total: total ?? 100,
+        remainingPercent,
         ...(points === undefined ? {} : { points }),
       }
     })
     const pointsLeft = packages.reduce((sum, entry) => sum + (typeof entry.points === 'number' ? entry.points : 0), 0)
-    const lowestPercent = packages.reduce((low, entry) => Math.min(low, entry.remaining), 100)
+    const lowestPercent = packages.reduce((low, entry) => Math.min(low, entry.remainingPercent), 100)
+    const reportsPoints = packages.some(pkg => pkg.points !== undefined)
     return [{
       accountId: 'doubao:session',
       nickname: '豆包账号',
-      balance: pointsLeft > 0 ? pointsLeft : Math.round(lowestPercent),
-      extra: { unit: pointsLeft > 0 ? '点' : '%', windows: windows.length },
+      balance: { total: reportsPoints ? pointsLeft : Math.round(lowestPercent), packages },
+      extra: { unit: reportsPoints ? '点' : '%', windows: windows.length },
       packages,
     }]
   } catch {
@@ -683,7 +687,7 @@ function marvisErrorText(raw: string): string {
 }
 
 /** 每个账号自己的 token 用量。整个请求失败答空数组，卡片上显示「—」。 */
-async function readMarvisQuotas(): Promise<readonly MarvisQuota[]> {
+export async function readMarvisQuotas(): Promise<readonly MarvisQuota[]> {
   try {
     const response = await fetch(POOL_MARVIS_WALLET_PATH, { credentials: 'same-origin' })
     const body = await response.json().catch(() => undefined) as
@@ -893,10 +897,6 @@ function accountDisplay(account: ChannelAccount): { name: string; full: string }
   return { name, full: name === account.id ? name : `${name}（${account.id}）` }
 }
 
-function checkinDate(): string {
-  return new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
-}
-
 /**
  * 余额 / 配额读取失败的原因，换成中文且一句话说清该怎么办。
  *
@@ -981,7 +981,7 @@ const OWN_WALLET_ROUTES: Readonly<Record<string, string>> = {
 }
 
 /** 从一家自己的钱包路由读余额；失败返回 undefined，卡片就不印数字。 */
-async function fetchOwnWallet(channel: string): Promise<number | undefined> {
+export async function fetchOwnWallet(channel: string): Promise<number | undefined> {
   const route = OWN_WALLET_ROUTES[channel]
   if (route === undefined) return undefined
   try {
@@ -1875,10 +1875,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    */
   async function refreshTraeCheckin(): Promise<void> {
     const request = ++checkinReadSeq.current
-    const date = checkinDate()
-    const envelope = await callPack('credits.status', { provider: 'trae' }).catch(() => undefined)
+    const { date, statuses } = await readTraeCheckin()
     if (!mountedRef.current || checkinReadSeq.current !== request || date !== checkinDate()) return
-    const statuses = envelope?.ok === true ? creditStatusesFrom(envelope) : []
     setEntries(previous => previous.map(entry => entry.channel.id === 'trae'
       ? { ...entry, statuses, checkinDate: date }
       : entry))
@@ -2938,6 +2936,13 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                         onClick={() => { void accountAction(channel.id, account.id, 'toggle') }}
                       />
                     </div>
+                    {account.phone === undefined && account.platformAccountId === undefined ? null : (
+                      <div className="hint" style={{ overflowWrap: 'anywhere' }}>
+                        {[account.phone !== undefined ? `手机号 ${account.phone}` : undefined,
+                          account.platformAccountId !== undefined ? `用户 ID ${account.platformAccountId}` : undefined]
+                          .filter(Boolean).join(' · ')}
+                      </div>
+                    )}
                     <div className="acct-total" style={balance?.error !== undefined ? { flexWrap: 'wrap', alignItems: 'flex-start' } : undefined}>
                       {balance?.error !== undefined
                         ? <span className="acct-k" data-tone="err" title={balance.error}

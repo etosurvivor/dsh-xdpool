@@ -23,6 +23,7 @@ function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash', r
     CHAT_API_BASE: 'https://example.invalid/api', PROVIDER: 'codearts',
     codeArtsBaseModelId: (id: string) => id.replace(/-\d{4}$/u, ''),
     serializeMessages: (messages: unknown) => messages,
+    normalizeHarnessMessages: (messages: unknown) => messages,
     isCodeArtsBenefitModel: (id: string) => ['deepseek-v4.1-flash', 'glm-5.3-flash'].includes(id),
     attributionHeaders: () => ({}),
     signRequestHuawei: async (...args: unknown[]) => {

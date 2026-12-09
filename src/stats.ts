@@ -206,7 +206,7 @@ export const USAGE_DAY_LIMIT = 14
  * orders of magnitude above anything a real turn reaches, and the panel would
  * rank models by that artefact instead of by speed.
  */
-const MIN_DECODE_MS = 120
+export const MIN_DECODE_MS = 120
 
 /**
  * A reported token count, or null when the key is absent / not a finite

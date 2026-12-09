@@ -392,6 +392,8 @@ export interface ChannelAccount {
   id: string
   provider: string
   nickname?: string
+  phone?: string
+  platformAccountId?: string
   enabled?: boolean
   /**
    * When the credential runs out, in epoch milliseconds; absent when the

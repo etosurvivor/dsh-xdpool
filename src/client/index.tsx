@@ -33,9 +33,9 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // (slots, locale) are declared by the packages imported below, and the
 // section registration is narrowed locally at its call site.
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { PoolCard } from './PoolCard.tsx'
+import { MagpieAwareCard } from './MagpieAwareCard.tsx'
 import { CreditStrip } from './credit-strip.tsx'
-import { CreditDot } from './CreditDot.tsx'
+import { MagpieAwareCreditDot } from './MagpieAwareCreditDot.tsx'
 import { RouteLastUsed, type ModelDirectoryStore } from './RouteLastUsed.tsx'
 import { installRouteActivity } from './RouteActivity.tsx'
 import { PanelIcon } from './panel-icon.tsx'
@@ -155,7 +155,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
       inject: (): Partial<PoolCardInjected> => settingsScope === undefined
         ? { t }
         : { t, settingsScope },
-    }, PoolCard))
+    }, MagpieAwareCard))
 
     // The registration contract projects only id / order / label, so there is no
     // icon field to pass: the shell paints its own 16px glyph in every nav row
@@ -260,7 +260,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
         id: 'xdpool-credit-dot',
         order: 20,
         inject: (): { t?: PoolCardInjected['t'] } => (t === undefined ? {} : { t }),
-      }, CreditDot))
+      }, MagpieAwareCreditDot))
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock',
         id: 'xdpool-route-last-used',

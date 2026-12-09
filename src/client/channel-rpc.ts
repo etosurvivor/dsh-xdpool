@@ -215,12 +215,15 @@ export function accountsFrom(envelope: ChannelRpcEnvelope): ChannelAccount[] {
     const provider = (entry as { provider?: unknown }).provider
     const expiresAt = (entry as { expiresAt?: unknown }).expiresAt
     const refreshable = (entry as { refreshable?: unknown }).refreshable
+    const { phone, platformAccountId } = entry as { phone?: unknown; platformAccountId?: unknown }
     rows.set(id, {
       id,
       provider: typeof provider === 'string' ? provider : '',
       ...(entry as { nickname?: unknown }).nickname !== undefined
         ? { nickname: String((entry as { nickname?: unknown }).nickname) }
         : {},
+      ...typeof phone === 'string' && phone !== '' ? { phone } : {},
+      ...typeof platformAccountId === 'string' && platformAccountId !== '' ? { platformAccountId } : {},
       ...(entry as { enabled?: unknown }).enabled !== undefined
         ? { enabled: (entry as { enabled?: unknown }).enabled === true }
         : {},
@@ -512,12 +515,16 @@ export function balancePackages(balance: unknown): readonly ChannelCreditPackage
     const total = (entry as { total?: unknown }).total
     const unit = (entry as { unit?: unknown }).unit
     const amount = (entry as { amount?: unknown }).amount
+    const dates = entry as { expiresAt?: unknown; deductionEndTime?: unknown; expiredTime?: unknown }
+    const rawExpiry = dates.expiresAt ?? dates.deductionEndTime ?? dates.expiredTime
+    const expiresAt = typeof rawExpiry === 'number' ? rawExpiry : typeof rawExpiry === 'string' ? Date.parse(rawExpiry) : NaN
     rows.push({
       name,
       ...typeof remaining === 'number' && Number.isFinite(remaining) ? { remaining } : {},
       ...typeof total === 'number' && Number.isFinite(total) ? { total } : {},
       ...typeof unit === 'string' && unit !== '' ? { unit } : {},
       ...typeof amount === 'number' && Number.isFinite(amount) ? { amount } : {},
+      ...Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {},
     })
   }
   return rows
@@ -580,6 +587,17 @@ export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly Chann
     })
   }
   return rows
+}
+
+export function checkinDate(): string {
+  return new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+}
+
+export async function readTraeCheckin(): Promise<{ date: string; statuses: readonly ChannelCreditStatus[] }> {
+  const date = checkinDate()
+  const envelope = await callPack('credits.status', { provider: 'trae' }).catch(() => undefined)
+  const statuses = envelope?.ok === true && date === checkinDate() ? creditStatusesFrom(envelope) : []
+  return { date, statuses }
 }
 
 /**

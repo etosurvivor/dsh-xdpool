@@ -91,7 +91,7 @@ export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
 // pi-ai. Use the largest supported timer only for route-model transport.
 const ROUTE_TRANSPORT_TIMEOUT_MS = 2_147_483_647
 /** Image-request budgets at the dsh-llm-pi-ai defaults. */
-const REQUEST_IMAGE_BUDGETS = {
+export const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   requestImagePixelBudget: 4_194_304,
   requestImageMaxBytes: 1_048_576,

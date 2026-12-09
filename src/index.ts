@@ -109,6 +109,10 @@ import type {
   PoolWebRelayPatch,
   PoolWebRelayStatus,
 } from './status-paths.ts'
+import { applyMagpieMode } from './backend/magpie-mode.ts'
+import { installLocalMagpiePairing } from './backend/local-magpie-pairing.ts'
+import { createModeController, createModeRouteHandler } from './backend/mode-controller.ts'
+import { POOL_MODE_PATH } from './status-paths.ts'
 import { describeError, recordStartupNote, registerWebRouteFamily } from './diagnostics.ts'
 import { recoverCompactionStream } from './compaction-recovery.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
@@ -388,6 +392,10 @@ export const XDPOOL_SETTINGS_NS = 'xdpool' as SettingsNamespace
 const ownAdapterRefresherSlot: { current: (() => void) | undefined } = { current: undefined }
 /** Plugin configuration. */
 export interface Config {
+  magpieMode?: boolean
+  magpieControlUrl?: string
+  magpieProviderMode?: 'auto' | 'own' | 'reuse'
+  quotaIndicator?: boolean
   /** Explicit WorkBuddy desktop auth-file path override. */
   authFile?: string
   /** Rate-limit cooldown per account, milliseconds. */
@@ -662,6 +670,10 @@ export const modelSelectionKeyFor = (region: 'cn' | 'global'): string =>
  * unwrapped.
  */
 export const Config: z<Config> = z.object({
+  magpieMode: asVolatile(z.boolean().default(false).description('Use the paired local Magpie Bridge')),
+  magpieControlUrl: asVolatile(z.string().default('http://127.0.0.1:3477').description('Magpie Bridge loopback control URL')),
+  magpieProviderMode: asVolatile(z.union(['auto', 'own', 'reuse']).default('auto')),
+  quotaIndicator: asVolatile(z.boolean().default(true)),
   authFile: asVolatile(z.string().description('WorkBuddy desktop auth file (defaults to the app own location)')),
   cooldownMs: asVolatile(z.number().step(1).min(1000).default(60000).description('Rate-limit cooldown per account, in milliseconds')),
   distribution: asVolatile(z.union(['priority', 'round-robin', 'balanced', 'sticky', 'expiry']).default('priority').description('How requests are spread: priority (drain one), round-robin (in order), balanced (idle-weighted random), sticky (one account per conversation, new conversations rotate), or expiry (spend the account whose credit packs expire soonest)')),
@@ -808,6 +820,41 @@ let freeLaneSwitch: (enabled: boolean) => void = () => {}
  * because its models read the shim origin at construction time.
  */
 export function apply(ctx: Context, config: Config = {}): void {
+  const earlyConfig = unwrapVolatileDeep(config)
+  const rootFiber = ctx.fiber
+  const controller = createModeController({
+    initialMode: earlyConfig.magpieMode === true ? 'magpie' : 'local',
+    getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
+    mountLane: (mode) => {
+      if (mode === 'magpie') {
+        return ctx.plugin((childCtx) => {
+          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).catch((error: unknown) => {
+            childCtx.logger.warn(`heybash-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
+          })
+        })
+      }
+      return ctx.plugin((childCtx) => {
+        installLocalMagpiePairing(childCtx, () => unwrapVolatileDeep(config).magpieControlUrl)
+        applyLocalLane(childCtx, config, rootFiber)
+      })
+    },
+    onModeChanged: (mode) => {
+      ctx.logger.info(`heybash-xdpool: 运行模式已切换为 ${mode === 'magpie' ? 'Magpie 模式' : 'Local 模式'}`)
+    },
+  })
+  controller.start()
+  ctx.effect(() => () => { controller.dispose() })
+  ctx.inject(['webServer'], (webCtx) => {
+    const disposeRoute = webCtx.webServer.register({
+      kind: 'exact',
+      path: POOL_MODE_PATH,
+      handler: createModeRouteHandler(controller),
+    })
+    webCtx.effect(() => disposeRoute)
+  })
+}
+
+function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
   // A fresh mount must not call the previous mount's disposed handles.
   ownAdapterRefresherSlot.current = undefined
   const core = createCore(ctx.logger)
@@ -1137,7 +1184,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // 0.1.7: the host derives the form from this entry and persists edits to
     // the profile patch itself. Registering the policy through `ctx.effect`
     // keeps the disposer wired to this plugin lifetime.
-    ctx.effect(() => settingsService.configure?.({ auto: true }, ctx.fiber) ?? (() => {}))
+    ctx.effect(() => settingsService.configure?.({ auto: true }, rootFiber) ?? (() => {}))
   }
   if (typeof settingsService.installSection !== 'function' && typeof settingsService.configure !== 'function') {
     ctx.logger.warn?.('heybash-xdpool: settings service exposes neither installSection nor configure; the card will not mount')

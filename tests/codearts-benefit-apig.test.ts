@@ -11,8 +11,9 @@ class ModelError extends Error {
 }
 
 /** Execute the shipped adapter, replacing only its external host/transport dependencies. */
-function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash') {
+function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash', remoteModels?: readonly object[]) {
   const requests: Headers[] = []
+  const bodies: unknown[] = []
   const signatures: (Record<string, string> | undefined)[] = []
   const env = {
     LlmAdapter: class {}, LlmError2: ModelError, RemoteCatalogGate: class {},
@@ -20,6 +21,7 @@ function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash') {
     BENEFIT_NOT_FOUND_CODE: 'BENEFIT_NOT_FOUND', BENEFIT_HEADER_REJECTED_CODE: 'BENEFIT_HEADER_REJECTED',
     CODEARTS_BENEFIT_NOT_FOUND_ERROR_CODE: 'InferHub.4004.200', CODEARTS_MAX_OUTPUT_TOKENS: 65536,
     CHAT_API_BASE: 'https://example.invalid/api', PROVIDER: 'codearts',
+    codeArtsBaseModelId: (id: string) => id.replace(/-\d{4}$/u, ''),
     serializeMessages: (messages: unknown) => messages,
     isCodeArtsBenefitModel: (id: string) => ['deepseek-v4.1-flash', 'glm-5.3-flash'].includes(id),
     attributionHeaders: () => ({}),
@@ -49,14 +51,16 @@ function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash') {
     refresh: async () => {},
     fetchImpl: async (_url: string, init: RequestInit) => {
       requests.push(new Headers(init.headers))
+      bodies.push(JSON.parse(String(init.body)))
       const response = responses[requests.length - 1]
       if (!response) throw new Error('unexpected extra request: retry is not bounded')
       return response()
     },
   })
   adapter.queryQueueStatus = async () => undefined
+  adapter.remoteModels = remoteModels
   return {
-    requests, signatures,
+    requests, signatures, bodies,
     run: async () => {
       const chunks = []
       for await (const chunk of adapter.stream({ model, messages: [] })) chunks.push(chunk)
@@ -68,6 +72,14 @@ function fixture(responses: (() => Response)[], model = 'deepseek-v4.1-flash') {
 const success = () => new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
 const sseError = (code = 'InferHub.APIG.0101.404', message = 'API does not exist') =>
   () => new Response(`data: ${JSON.stringify({ error_code: code, error_msg: message })}\n\n`)
+
+it('uses the exact vendor build ID and output ceiling when an old session sends a bare ID', async () => {
+  const run = fixture([success], 'deepseek-v4.1-flash', [
+    { id: 'deepseek-v4.1-flash-1017', maxTokens: 32_768 },
+  ])
+  await run.run()
+  expect(run.bodies).toMatchObject([{ model: 'deepseek-v4.1-flash-1017', max_tokens: 32_768 }])
+})
 
 describe('CodeArts does not send the retired benefit header', () => {
   it.each(['deepseek-v4.1-flash', 'glm-5.3-flash', 'openpangu-2.0-pro'])('signs the first request without the benefit header for %s', async model => {

@@ -410,7 +410,7 @@ export function resolveComboMember(modelId: string, sources: ComboSources): Comb
    * An unknown window uses the conservative default. Image support comes from
    * resolved host metadata; missing capability metadata is not treated as support.
    */
-  const hostRow = sources.host?.find(row => {
+  const exactHostRow = sources.host?.find(row => {
     if (row.id === id) return true
     // The editor persisted slash IDs while host listings use a colon. Strip
     // repeated legacy owner prefixes only against a known host model.
@@ -421,6 +421,12 @@ export function resolveComboMember(modelId: string, sources: ComboSources): Comb
     }
     return false
   })
+  // Older CodeArts catalogs dropped the four-digit build tag. Resolve saved
+  // bare IDs against the new catalog without changing the stored chain.
+  const legacyCodeArtsId = id.replace(/^(?:codearts[:/])+/u, '')
+  const hostRow = exactHostRow ?? (legacyCodeArtsId !== id && !/-\d{4}$/u.test(legacyCodeArtsId)
+    ? sources.host?.find(row => row.channel === 'codearts' && row.modelId.replace(/-\d{4}$/u, '') === legacyCodeArtsId)
+    : undefined)
   if (hostRow !== undefined) {
     return {
       modelId: hostRow.id,

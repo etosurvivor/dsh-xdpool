@@ -54,6 +54,7 @@ import {
   setChannelModelContextBudget,
   sortChannelModels,
   type ChannelBalance,
+  type ChannelCreditPackage,
   type ChannelCreditStatus,
   type ChannelModel,
   type ChannelProviderStatus,
@@ -352,6 +353,7 @@ interface ChannelEntry {
   balances: readonly ChannelBalance[]
   /** Today's check-in state, when the pack reports one. */
   statuses: readonly ChannelCreditStatus[]
+  checkinDate?: string | undefined
   /** True while the first balance read is in flight. */
   balancePending: boolean
   /** Why the balance read failed, in the pack's words. */
@@ -588,7 +590,7 @@ function readStoredPool(): StoredPool | undefined {
         models: Array.isArray(entry.models) ? entry.models : [],
         facts: new Map(),
         balances: Array.isArray(entry.balances) ? entry.balances : [],
-        statuses: Array.isArray(entry.statuses) ? entry.statuses : [],
+        statuses: [],
         // 存下来的余额就是答案，不再画「…」；后台重读到了会替换
         balancePending: false,
         balanceError: undefined,
@@ -627,7 +629,6 @@ function writeStoredPool(entries: readonly ChannelEntry[], marvis: readonly Marv
         ? { ...model, description: model.description.slice(0, 160) }
         : model)),
       balances: entry.balances,
-      statuses: entry.statuses,
       ...(entry.status === undefined ? {} : { status: entry.status }),
     }))
     const blob: StoredPool = { v: 2, at: Date.now(), entries: slim as unknown as ChannelEntry[], ...(marvis === undefined ? {} : { marvis }) }
@@ -817,23 +818,6 @@ function placeholderEntries(): readonly ChannelEntry[] {
     })
 }
 
-function dedupeAccounts(accounts: readonly ChannelAccount[]): readonly ChannelAccount[] {
-  const byNickname = new Map<string, ChannelAccount>()
-  const order: string[] = []
-  for (const account of accounts) {
-    const nickname = (account.nickname ?? '').trim()
-    const key = nickname === '' ? `id:${account.id}` : `n:${nickname}`
-    const kept = byNickname.get(key)
-    if (kept === undefined) {
-      byNickname.set(key, account)
-      order.push(key)
-      continue
-    }
-    byNickname.set(key, account)
-  }
-  return order.map(key => byNickname.get(key)).filter((account): account is ChannelAccount => account !== undefined)
-}
-
 /** A refusal shaped like the pack's own envelope, so one catch covers both. */
 function refused(message: string): ChannelRpcEnvelope {
   return { ok: false, error: { message } }
@@ -904,83 +888,13 @@ function accountLabel(account: { id?: unknown; nickname?: unknown }): string {
   return '（未命名账号）'
 }
 
-/**
- * 名字是不是一串机器 id（openid / uuid / 随机串），而不是人能认的名字。
- *
- * Marvis 的 openid（83F37C07…952B）、pack 登录前占位的随机 id、uuid 都会被当成昵称存下来，
- * 卡片上于是是一长串十六进制。邮箱、手机号（含打码）、带中文或空格的名字都算「人名」。
- */
-function looksLikeMachineId(text: string): boolean {
-  const value = text.trim()
-  if (value === '') return true
-  /*
-    pack 的占位名：某个 provider 的凭据文件里有引用、但找不到对应账号记录时，
-    它写 `nickname: provider + " account"`（`buddy account`）。
-    七个账号全叫这个名字 —— 那不是名字。
-  */
-  if (/^[a-z0-9][a-z0-9-]* account$/iu.test(value)) return true
-  /*
-    pack 生成的默认 id：`codearts-f882ad03` / `minimax-e8524f6e`。
-    这家上游没有昵称接口（见下方 accountDisplay 的说明），pack 只能发一个唯一 id，
-    而它同时把 id 当成了 nickname。
-  */
-  if (/^[a-z][a-z0-9-]*-[a-f0-9]{8}$/u.test(value)) return true
-  if (/[\u4e00-\u9fff\s@]/u.test(value)) return false
-  if (/^\+?[\d*]{7,15}$/u.test(value)) return false            // 手机号 / 打码手机号
-  if (/^[0-9a-f-]{16,}$/iu.test(value)) return true              // hex / uuid
-  if (value.length >= 20 && !/[aeiou]{2}/iu.test(value) && /\d/u.test(value)) return true
-  if (/^[A-Za-z0-9_-]{22,}$/u.test(value) && /[A-Z]/u.test(value) && /[a-z]/u.test(value) && /\d/u.test(value)) return true
-  return false
+function accountDisplay(account: ChannelAccount): { name: string; full: string } {
+  const name = accountLabel(account)
+  return { name, full: name === account.id ? name : `${name}（${account.id}）` }
 }
 
-/**
- * 卡片上显示的账号名。
- *
- *   - 有像样的昵称 / 邮箱 / 手机号 → 原样；
- *   - 只有机器 id → 「腾讯 Marvis 账号 1」，id 的末四位放在副标题里方便区分；
- *   - 鼠标悬停（title）永远给完整的原始 id。
- */
-function accountDisplay(
-  account: { id?: unknown; nickname?: unknown },
-  channelName: string,
-  index: number,
-): { name: string; tail?: string; full: string } {
-  const raw = accountLabel(account)
-  const id = typeof account.id === 'string' ? account.id : raw
-  const full = raw === id ? raw : `${raw}（${id}）`
-  /*
-    昵称只是渠道名（含「CodeArts 代码」「腾讯 Marvis 账号 1」这类变体）时，
-    它不区分任何账号 —— 三个 CodeArts 账号会长得一模一样。
-    这种情况按「没有昵称」处理，改用 id 末四位区分。
-
-    判据：昵称里去掉渠道名和常见后缀字之后，剩下的不是有意义的词。
-  */
-  if (sameAsChannel(raw, channelName)) {
-    const tail = id.replace(/[^A-Za-z0-9]/gu, '').slice(-4)
-    return { name: `${channelName} ${String(index + 1)}`, ...(tail === '' ? {} : { tail }), full }
-  }
-  if (!looksLikeMachineId(raw)) return { name: raw, full }
-  const tail = id.replace(/[^A-Za-z0-9]/gu, '').slice(-4)
-  return { name: `${channelName} 账号 ${String(index + 1)}`, ...(tail === '' ? {} : { tail }), full }
-}
-
-/**
- * 昵称是不是「就是渠道名」，或者只比渠道名多几个没有信息量的词。
- *
- * pack 的默认昵称是 `CodeArts 代码`、`腾讯 Marvis 账号 1` 这种：
- * 同一家的每个账号都叫这个，等于没有名字。
- */
-function sameAsChannel(nickname: string, channelName: string): boolean {
-  const strip = (text: string): string => text
-    .toLowerCase()
-    .replace(/\s+/gu, '')
-    /* 去掉这些没有区分度的中文词：它们只是把渠道名拉长，不指向任何具体账号 */
-    .replace(/代码|账号|账户|默认|用户|腾讯|国际版|国内版|国际|国内|的|号/gu, '')
-  const a = strip(nickname)
-  const b = strip(channelName)
-  if (a === '' || b === '') return false
-  /* 昵称去掉外壳后落在渠道名里，或渠道名落在昵称里 —— 都不是真名字 */
-  return a.includes(b) || b.includes(a)
+function checkinDate(): string {
+  return new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
 }
 
 /**
@@ -1005,6 +919,29 @@ const MARVIS_DAILY_TOKENS = 10_000_000
 
 function amount(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
+function packageIsPercent(entry: ChannelCreditPackage): boolean {
+  return entry.unit === '%' || entry.unit === 'percent' || entry.unit === 'quota'
+}
+
+export function packageProgress(entry: ChannelCreditPackage | undefined): number | undefined {
+  if (entry?.remaining === undefined) return undefined
+  const percent = packageIsPercent(entry)
+    ? entry.remaining
+    : entry.total !== undefined && entry.total > 0 ? (entry.remaining / entry.total) * 100 : undefined
+  return percent === undefined ? undefined : Math.max(0, Math.min(100, Math.round(percent)))
+}
+
+export function packageDetail(entry: ChannelCreditPackage): string {
+  const isPercent = packageIsPercent(entry)
+  if (entry.total !== undefined) {
+    const remaining = entry.remaining === undefined ? entry.amount
+      : isPercent ? Math.round(entry.total * entry.remaining / 100) : entry.remaining
+    return `${remaining === undefined ? '—' : amount(remaining)} / ${amount(entry.total)}`
+  }
+  if (entry.remaining !== undefined) return isPercent ? `${amount(entry.remaining)}%` : amount(entry.remaining)
+  return entry.amount === undefined ? '—' : amount(entry.amount)
 }
 async function cachedProviderStatus(providers: readonly string[]): Promise<ChannelRpcEnvelope> {
   // The key is the provider SET, not just a timestamp: a channel list that changed
@@ -1289,6 +1226,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * from painting over a newer wave-1 one.
    */
   const loadSeq = useRef(0)
+  const checkinReadSeq = useRef(0)
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
@@ -1486,7 +1424,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         return [
           provider,
           {
-            accounts: dedupeAccounts(accountsFrom(accounts)),
+            accounts: accountsFrom(accounts),
             // Sorted at read time so the order survives every re-load: the pack
             // returns each vendor's own chronology, which is not the order a
             // reader answers "which one do I pick?" in.
@@ -1603,6 +1541,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             facts: previous !== undefined && previous.facts.size > 0 ? previous.facts : fresh.facts,
             balances: previous?.balances ?? fresh.balances,
             statuses: previous?.statuses ?? fresh.statuses,
+            checkinDate: previous?.checkinDate,
             status,
           }
         })
@@ -1690,6 +1629,19 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   }
 
   useEffect(() => { void loadWithRetry() }, [])
+
+  const traeAccountIds = chosen === 'trae'
+    ? entries.find(entry => entry.channel.id === 'trae')?.accounts
+      .filter(account => !account.id.startsWith('cached-')).map(account => account.id).join(',')
+    : undefined
+  useEffect(() => {
+    if (!traeAccountIds) return undefined
+    void refreshTraeCheckin()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshTraeCheckin()
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [traeAccountIds])
 
   /* 数据有变化就（防抖）写一次本机快照，下次打开 DSH 第一帧用它 */
   useEffect(() => {
@@ -1921,7 +1873,19 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * cannot overwrite a newer card, which is what the previous version got wrong
    * when a remount overlapped an in-flight refresh.
    */
+  async function refreshTraeCheckin(): Promise<void> {
+    const request = ++checkinReadSeq.current
+    const date = checkinDate()
+    const envelope = await callPack('credits.status', { provider: 'trae' }).catch(() => undefined)
+    if (!mountedRef.current || checkinReadSeq.current !== request || date !== checkinDate()) return
+    const statuses = envelope?.ok === true ? creditStatusesFrom(envelope) : []
+    setEntries(previous => previous.map(entry => entry.channel.id === 'trae'
+      ? { ...entry, statuses, checkinDate: date }
+      : entry))
+  }
+
   const refreshBalances = async (provider: string, force: boolean, quiet = false, seq?: number): Promise<void> => {
+    if (provider === 'trae' && force) void refreshTraeCheckin()
     if (!quiet) markBusy(provider, true)
     setEntries(previous => previous.map(entry =>
       entry.channel.id === provider ? { ...entry, balancePending: true } : entry))
@@ -2540,16 +2504,22 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       : amount(chosenBalanceTotal)
   const modelsEnabled = models.filter(model => enabledIds.has(model.id)).length
   const statusOf = (accountId: string): ChannelCreditStatus | undefined =>
-    statuses.find(row => row.accountId === accountId)
+    channel.id !== 'trae' || chosenEntry.checkinDate === checkinDate()
+      ? statuses.find(row => row.accountId === accountId)
+      : undefined
   const balanceOf = (accountId: string): ChannelBalance | undefined =>
     balances.find(row => row.accountId === accountId)
   const enabledAccounts = accounts.filter(account => account.enabled !== false)
+  const checkinAccounts = channel.id === 'trae' ? accounts : enabledAccounts
   // An unknown status is treated as "not yet" so the button stays claimable
   // until the first refresh lands; a zero-account channel never reads as
   // "all claimed", because there is nothing to have claimed.
-  const allClaimedToday = enabledAccounts.length > 0
-    && enabledAccounts.every(account => statusOf(account.id)?.todayCheckedIn === true)
-  const claimedToday = enabledAccounts.filter(account => statusOf(account.id)?.todayCheckedIn === true).length
+  const allClaimedToday = checkinAccounts.length > 0
+    && checkinAccounts.every(account => statusOf(account.id)?.todayCheckedIn === true)
+  const claimedToday = checkinAccounts.filter(account => statusOf(account.id)?.todayCheckedIn === true).length
+  const unknownCheckins = channel.id === 'trae'
+    ? checkinAccounts.filter(account => statusOf(account.id)?.todayCheckedIn === undefined).length
+    : 0
   /* 有签到路径的渠道才画「全部领取」：pack 的 credits.claimAll，或插件自己的签到路由 */
   const canClaim = channel.credits?.claim === true || OWN_CHECKIN_CHANNELS[channel.id] !== undefined
   const query = queryFor(channel.id)
@@ -2761,7 +2731,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
           </div>
         ) : (
           <ChannelDetailStats stats={[
-            { label: t?.('channelpool.statAccounts') ?? '账号', value: String(enabledAccounts.length) },
+            { label: t?.('channelpool.statAccounts') ?? '账号', value: String(accounts.length) },
             { label: t?.('channelpool.statModels') ?? '模型', value: String(modelsEnabled), unit: `/${String(models.length)}` },
             ...(channel.credits === undefined ? [] : [{
               label: t?.('channelpool.statCredit') ?? '剩余积分', value: chosenCredit, unit,
@@ -2810,7 +2780,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                   onClick={() => { onAutoClaim?.(autoClaim !== true) }}
                 />
                 <span>
-                  {`${t?.('channelpool.claimedToday') ?? '今日已领'} ${String(claimedToday)}/${String(enabledAccounts.length)}`}
+                  {unknownCheckins > 0 ? (t?.('channelpool.checkinPending', { claimed: claimedToday, pending: unknownCheckins })
+                    ?? `今日已确认 ${claimedToday} 个，${unknownCheckins} 个待确认`)
+                    : `${t?.('channelpool.claimedToday') ?? '今日已领'} ${String(claimedToday)}/${String(checkinAccounts.length)}`}
                 </span>
               </div>
               <span className="policy-hint">
@@ -2842,9 +2814,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               <p className="hint">这个渠道还没有登录的账号。</p>
             ) : (
               <div className="accts">
-                {accounts.map((account, index) => {
+                {accounts.map(account => {
                   const quota = quotaOf(account.id)
-                  const shown = accountDisplay(account, channel.name, index)
+                  const shown = accountDisplay(account)
                   const name = shown.name
                   /* 总量：后端读到就用后端的；没读到按每天 1,000 万，用量条照样画出刻度 */
                   const total = quota !== undefined && quota.error === undefined && quota.total > 0 ? quota.total : MARVIS_DAILY_TOKENS
@@ -2860,11 +2832,6 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                         <span className="acct-dot" aria-hidden="true"
                           style={quota?.error === undefined ? undefined : { background: 'var(--warn)' }} />
                         <span className="acct-name" title={shown.full}>{name}</span>
-                        {shown.tail === undefined ? null : (
-                          <span className="num" style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', flex: '0 0 auto' }}>
-                            {`…${shown.tail}`}
-                          </span>
-                        )}
                         <span className="login-kind">Marvis 令牌</span>
                       </div>
                       <div className="quota">
@@ -2946,27 +2913,21 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             </p>
           ) : (
             <div className="accts">
-              {accounts.map((account, index) => {
-                const shown = accountDisplay(account, channel.name, index)
+              {accounts.map(account => {
+                const shown = accountDisplay(account)
                 const balance = balanceOf(account.id)
                 const value = balance === undefined ? undefined : balanceAmount(balance.balance)
                 const checkin = statusOf(account.id)
                 const buckets = balance === undefined ? [] : balancePackages(balance.balance)
                 const disabled = account.enabled === false
                 const soon = expiryText(account.expiresAt, t)
-                /* 进度条：有分包就用第一包的剩余百分比；没有就不画（不编一个数） */
-                const pct = buckets[0]?.remaining
+                const pct = packageProgress(buckets[0])
                 return (
                   <article key={account.id} className="acct" data-off={disabled}>
                     <div className="acct-head">
                       <span className="acct-dot" aria-hidden="true"
                         style={disabled ? { background: 'var(--line-3)' } : undefined} />
                       <span className="acct-name" title={shown.full}>{shown.name}</span>
-                      {shown.tail === undefined ? null : (
-                        <span className="num" style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', flex: '0 0 auto' }}>
-                          {`…${shown.tail}`}
-                        </span>
-                      )}
                       <button
                         type="button"
                         role="switch"
@@ -2993,8 +2954,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                       {soon === undefined ? null : <span className="acct-soon">{soon}</span>}
                     </div>
                     {pct === undefined ? null : (
-                      <div className="acct-bar" title={buckets.map(b => `${b.name} ${String(Math.round(b.remaining ?? 0))}%`).join(' · ')}>
-                        <span style={{ width: `${String(Math.max(0, Math.min(100, Math.round(pct))))}%` }} />
+                      <div className="acct-bar" title={buckets.map(b => `${b.name} ${packageDetail(b)}`).join(' · ')}>
+                        <span style={{ width: `${pct}%` }} />
                       </div>
                     )}
                     <details className="acct-detail">
@@ -3003,20 +2964,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                         {buckets.map((b, i) => (
                           <div className="fact" key={`${b.name}-${String(i)}`}>
                             <dt>{b.name}</dt>
-                            {/* 设计稿写的是「398 / 500」—— 剩余 / 总量 */}
-                            <dd>
-                              {typeof b.total === 'number'
-                                ? <>
-                                    {typeof b.remaining === 'number'
-                                      ? amount(Math.round(b.total * b.remaining / 100))
-                                      : (typeof b.amount === 'number' ? amount(b.amount) : '—')}
-                                    {' / '}
-                                    {amount(b.total)}
-                                  </>
-                                : typeof b.remaining === 'number'
-                                  ? `剩余 ${String(Math.round(b.remaining))}%`
-                                  : '—'}
-                            </dd>
+                            <dd>{packageDetail(b)}</dd>
                           </div>
                         ))}
                         {channel.credits?.status !== true && checkin === undefined ? null : (
@@ -3024,9 +2972,11 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                             <dt>{t?.('channelpool.todayClaimed') ?? '今日签到'}</dt>
                             {checkin?.todayCheckedIn === true
                               ? <dd style={{ color: 'var(--accent)' }}>
-                                  已领{typeof checkin.todayCredit === 'number' ? ` +${amount(checkin.todayCredit)}` : ''}
+                                  已领{typeof checkin.todayCredit === 'number' && checkin.todayCredit > 0 ? ` +${amount(checkin.todayCredit)}` : ''}
                                 </dd>
-                              : <dd>{t?.('channelpool.notClaimed') ?? '未领'}</dd>}
+                              : <dd>{checkin?.todayCheckedIn === false
+                                ? (t?.('channelpool.notClaimed') ?? '未领')
+                                : (t?.('channelpool.checkinUnknown') ?? '待确认')}</dd>}
                           </div>
                         )}
                       </dl>

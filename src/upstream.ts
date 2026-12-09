@@ -992,6 +992,7 @@ const RISK_BLOCK_CODES: readonly string[] = ['11140', '11141']
 
 export function classifyUpstreamError(status: number, body: string): UpstreamErrorKind {
   if (status === 402) return 'hard_credit'
+  if (status === 429) return 'soft_rate'
   // An HTTP 401/403 from either gateway means THIS credential is no longer
   // accepted — a stale sign-in, a revoked token, or a key the upstream has
   // dropped. It says nothing about the other accounts in the pool, so it must
@@ -1017,6 +1018,10 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
     }
   }
   if (status === 401 || status === 403) return 'session_dead'
+  // Rate-limit messages can also contain quota wording. Keep the cooldown on
+  // this model when the gateway explicitly reports throttling.
+  if (/"code"\s*:\s*(?:"6004"|6004)(?=\s*[,}]|\s*$)/u.test(body)
+    || body.includes('soft_rate') || body.includes('频率限制')) return 'soft_rate'
   const lower = body.toLowerCase()
   // Business codes BEFORE prose. `14018` is what the gateway actually sends for
   // a drained account, and the number outlives the sentence around it — matching
@@ -1032,11 +1037,6 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   }
   for (const marker of SESSION_DEAD_MARKERS) {
     if (body.includes(marker)) return 'session_dead'
-  }
-  // The 429 the user hits ("频率限制 / soft_rate / code 6004") routes here.
-  if (status === 429) return 'soft_rate'
-  if (body.includes('soft_rate') || body.includes('"code":6004') || body.includes('频率限制')) {
-    return 'soft_rate'
   }
   if (status === 404) return 'not_found'
   if (status >= 500) return 'server'

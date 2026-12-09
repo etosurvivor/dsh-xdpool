@@ -801,7 +801,9 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
     .map(([modelId, until]) => ({ modelId, until: new Date(until).toISOString() }))
   return {
     id: account.id,
-    label: account.label,
+    label: account.credential.nickname?.includes('*') === false && account.credential.nickname !== ''
+      ? account.credential.nickname
+      : account.credential.uin ?? account.credential.uid ?? account.id,
     ...account.credential.nickname === undefined ? {} : { nickname: account.credential.nickname },
     domain: account.credential.domain,
     ...account.credential.expiresAtMs === 0

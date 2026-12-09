@@ -72,6 +72,10 @@ describe('classifyUpstreamError — recoverable classes must rotate', () => {
     expect(classifyUpstreamError(429, '')).toBe('soft_rate')
     expect(classifyUpstreamError(400, '"code":6004')).toBe('soft_rate')
     expect(classifyUpstreamError(400, '频率限制')).toBe('soft_rate')
+    expect(classifyUpstreamError(400, '{"code": "6004", "msg":"积分不足"}')).toBe('soft_rate')
+    expect(classifyUpstreamError(429, '{"msg":"积分不足"}')).toBe('soft_rate')
+    expect(classifyUpstreamError(402, '{"code":6004}')).toBe('hard_credit')
+    expect(classifyUpstreamError(403, '{"code":11140,"msg":"频率限制"}')).toBe('risk_blocked')
   })
 
   it('leaves genuinely terminal failures terminal', () => {

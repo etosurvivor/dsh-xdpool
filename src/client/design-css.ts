@@ -1061,7 +1061,7 @@ export const DESIGN_DETAIL_CSS = `/* XD Pool 公共骨架
 .acct:hover{border-color:var(--accent-line);background:var(--surface-2)}
 .acct-head{display:flex;align-items:center;gap:6px;min-width:0}
 .acct-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:0 0 auto}
-.acct-name{font-size:var(--fs-md);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto;min-width:0}
+.acct-name{font-size:var(--fs-md);font-weight:500;overflow-wrap:anywhere;flex:1 1 auto;min-width:0}
 .acct-row{display:flex;align-items:baseline;gap:var(--s2);font-size:var(--fs-sm)}
 .acct-k{color:var(--faint);flex:0 0 auto;font-size:var(--fs-xs)}
 .acct-v{color:var(--text);font-variant-numeric:tabular-nums}
@@ -1756,7 +1756,7 @@ export const DESIGN_DETAIL_CSS = `/* XD Pool 公共骨架
 .acct:hover{border-color:var(--accent-line);background:var(--surface-2)}
 .acct-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .acct-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:0 0 auto}
-.acct-name{font-size:var(--fs-md);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+.acct-name{font-size:var(--fs-md);font-weight:500;overflow-wrap:anywhere;min-width:0;flex:1 1 auto}
 .acct-more{display:flex;align-items:center;gap:6px;margin-top:auto}
 
 /* token 用量：比积分条更显眼，因为每天归零 */

@@ -208,14 +208,14 @@ export function accountsFrom(envelope: ChannelRpcEnvelope): ChannelAccount[] {
   if (value === null || typeof value !== 'object') return []
   const accounts = (value as { accounts?: unknown }).accounts
   if (!Array.isArray(accounts)) return []
-  const rows: ChannelAccount[] = []
+  const rows = new Map<string, ChannelAccount>()
   for (const entry of accounts) {
     const id = channelIdOf(entry)
     if (id === undefined) continue
     const provider = (entry as { provider?: unknown }).provider
     const expiresAt = (entry as { expiresAt?: unknown }).expiresAt
     const refreshable = (entry as { refreshable?: unknown }).refreshable
-    rows.push({
+    rows.set(id, {
       id,
       provider: typeof provider === 'string' ? provider : '',
       ...(entry as { nickname?: unknown }).nickname !== undefined
@@ -228,7 +228,7 @@ export function accountsFrom(envelope: ChannelRpcEnvelope): ChannelAccount[] {
       ...refreshable === true ? { refreshable: true } : {},
     })
   }
-  return rows
+  return [...rows.values()]
 }
 
 /**
@@ -467,7 +467,7 @@ export interface ChannelBalance {
 export interface ChannelCreditPackage {
   name: string
   unit?: string
-  /** Percent remaining, when the vendor reports it as a percentage. */
+  /** Remaining units in the reported unit. A percentage bucket has a percentage unit. */
   remaining?: number
   total?: number
   /**
@@ -511,11 +511,13 @@ export function balancePackages(balance: unknown): readonly ChannelCreditPackage
     const remaining = (entry as { remaining?: unknown }).remaining
     const total = (entry as { total?: unknown }).total
     const unit = (entry as { unit?: unknown }).unit
+    const amount = (entry as { amount?: unknown }).amount
     rows.push({
       name,
       ...typeof remaining === 'number' && Number.isFinite(remaining) ? { remaining } : {},
       ...typeof total === 'number' && Number.isFinite(total) ? { total } : {},
       ...typeof unit === 'string' && unit !== '' ? { unit } : {},
+      ...typeof amount === 'number' && Number.isFinite(amount) ? { amount } : {},
     })
   }
   return rows
@@ -573,7 +575,7 @@ export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly Chann
     rows.push({
       accountId,
       ...typeof nickname === 'string' && nickname !== '' ? { nickname } : {},
-      ...statusRow?.['todayCheckedIn'] === true ? { todayCheckedIn: true } : {},
+      ...typeof statusRow?.['todayCheckedIn'] === 'boolean' ? { todayCheckedIn: statusRow['todayCheckedIn'] } : {},
       ...typeof todayCredit === 'number' && Number.isFinite(todayCredit) ? { todayCredit } : {},
     })
   }

@@ -24,6 +24,16 @@ const chain = { name: 'test', models: ['deepseek-v4.1-flash', 'codearts/deepseek
 const hostRow = { id: 'codearts:deepseek-v4.1-flash', channel: 'codearts', modelId: 'deepseek-v4.1-flash', name: 'DeepSeek' }
 
 describe('chain reasoning capabilities', () => {
+  it('resolves a saved bare CodeArts ID against a catalog containing only the build ID', () => {
+    const tagged = { ...hostRow, id: `${hostRow.id}-1017`, modelId: `${hostRow.modelId}-1017`, contextWindow: 1_048_576 }
+    const sources = { pool: [], aggregate: [], host: [tagged] }
+    expect(resolveComboMember(`codearts/${hostRow.id}`, sources)).toMatchObject({
+      modelId: tagged.id, contextWindow: 1_048_576,
+    })
+    expect(resolveComboMember(`${hostRow.id}-1234`, sources)).toBeUndefined()
+    expect(resolveComboMember(hostRow.id, { ...sources, host: [tagged, hostRow] })?.modelId).toBe(hostRow.id)
+  })
+
   it('offers Low / High / Max and retains legacy channel IDs', () => {
     const [row] = buildComboCatalog([chain], { pool: [poolRow(['low', 'high', 'max'])], aggregate: [], host: [{ ...hostRow, supportedEfforts: ['high', 'max'] }] })
     expect(row?.supportedEfforts).toEqual(['low', 'high', 'max'])

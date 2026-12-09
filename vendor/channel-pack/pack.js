@@ -31326,25 +31326,22 @@ var FETCH_TIMEOUT_MS = 1e4;
 var MODEL_REFRESH_INTERVAL_MS = 2 * 36e5;
 var memoryCache;
 var benefitMemoryCache;
-function normalizeModelId(id) {
-  if (id.length > 5) {
-    const suffix = id.slice(-5);
-    if (suffix.startsWith("-") && /^\d{4}$/.test(suffix.slice(1))) {
-      return id.slice(0, -5);
-    }
-  }
-  return id;
+function codeArtsBaseModelId(id) {
+  return id.replace(/-\d{4}$/u, "");
 }
-function parseModelInfo(m, seen) {
-  const rawId = m["model_id"];
-  if (typeof rawId !== "string" || rawId.length === 0) return void 0;
-  const id = normalizeModelId(rawId);
-  if (id.includes("-VL-") || id.endsWith("-VL")) return void 0;
+function parseModelInfo(m) {
+  const id = m["model_id"];
+  if (typeof id !== "string" || id.length === 0 || /-VL(?:-|$)/i.test(id)) return void 0;
   const rawName = m["model_name"];
-  const name2 = typeof rawName === "string" && rawName.length > 0 ? normalizeModelId(rawName) : id;
-  if (seen.has(id)) return void 0;
-  seen.add(id);
-  return { id, name: name2 };
+  const name = typeof rawName === "string" && rawName.length > 0 ? rawName : id;
+  const contextWindow = Number(m["context_window"]);
+  const maxTokens = Number(m["max_tokens"]);
+  return {
+    id,
+    name,
+    ...Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {},
+    ...Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}
+  };
 }
 function extractJsonArray(text, path2) {
   try {
@@ -31382,22 +31379,21 @@ async function fetchSignedGet(fetcher, url, ak, sk, st, extraUnsignedHeaders) {
 async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
   const { access_key_id: ak, secret_access_key: sk, security_token: st } = credential;
   if (!ak || !sk) return [];
-  const models = [];
-  const seen = /* @__PURE__ */ new Set();
+  const models = /* @__PURE__ */ new Map();
   const benefitIds = [];
+  const addModel = (entry) => {
+    const model = parseModelInfo(entry);
+    if (model !== void 0) models.set(model.id, { ...model, ...models.get(model.id) });
+    return model;
+  };
   const gatewayText = await fetchSignedGet(fetcher, OPENGW_GATEWAY_CONFIG_URL, ak, sk, st);
   if (gatewayText !== void 0) {
     const arr = extractJsonArray(gatewayText, ["result", "models"]);
     if (arr !== void 0) {
       for (const item of arr) {
         if (typeof item === "object" && item !== null) {
-          const entry = item;
-          const rawId = typeof entry["model_id"] === "string" ? entry["model_id"] : "";
-          const mi = parseModelInfo(entry, seen);
-          if (mi) {
-            if (rawId.length > 0 && normalizeModelId(rawId) === rawId) benefitIds.push(mi.id);
-            models.push(mi);
-          }
+          const model = addModel(item);
+          if (model !== void 0 && codeArtsBaseModelId(model.id) === model.id) benefitIds.push(model.id);
         }
       }
     }
@@ -31412,8 +31408,7 @@ async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
     if (arr !== void 0) {
       for (const item of arr) {
         if (typeof item === "object" && item !== null) {
-          const mi = parseModelInfo(item, seen);
-          if (mi) models.push(mi);
+          addModel(item);
         }
       }
     }
@@ -31422,7 +31417,7 @@ async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
     setBenefitMemoryCache(benefitIds);
     saveBenefitCache(benefitIds);
   }
-  return models;
+  return [...models.values()];
 }
 function cacheDir() {
   const override = process.env.DSH_CODEARTS_CACHE_DIR;
@@ -32763,12 +32758,13 @@ var IMAGE_MODELS = /* @__PURE__ */ new Set([
   "kimi-k2.6-vl"
 ]);
 /** Window for one id, or undefined when this channel publishes none. */
-function contextWindowFor(model) {
-  return CONTEXT_WINDOWS.get(String(model).toLowerCase());
+function contextWindowFor(model, remote) {
+  const key = String(model).toLowerCase();
+  return remote ?? CONTEXT_WINDOWS.get(key) ?? CONTEXT_WINDOWS.get(codeArtsBaseModelId(key));
 }
 /** Input modalities for one id; text is the floor every model here meets. */
 function modalitiesFor(model) {
-  return IMAGE_MODELS.has(String(model).toLowerCase()) ? ["text", "image"] : ["text"];
+  return IMAGE_MODELS.has(codeArtsBaseModelId(String(model).toLowerCase())) ? ["text", "image"] : ["text"];
 }
 function contentToText(content) {
   if (typeof content === "string") return content;
@@ -33272,7 +33268,16 @@ var CodeArtsAdapter = class extends LlmAdapter {
    */
   listAllModels() {
     const source = this.remoteModels ?? DEFAULT_MODELS.map((id) => ({ id, name: id }));
-    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ id: m.id, name: m.name }));
+    return source.filter((m) => !/-VL(?:-|$)/i.test(m.id));
+  }
+  findRemoteModel(model) {
+    if (this.remoteModels === void 0) return void 0;
+    const exact = this.remoteModels.find((row) => row.id === model);
+    if (exact !== void 0 || codeArtsBaseModelId(model) !== model) return exact;
+    return this.remoteModels.find((row) => codeArtsBaseModelId(row.id) === model);
+  }
+  outputLimit(model) {
+    return Math.min(model?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS);
   }
   async listModels(_provider) {
     if (!await providerCatalogVisible(this.options.accountPool, PROVIDER)) return [];
@@ -33281,22 +33286,22 @@ var CodeArtsAdapter = class extends LlmAdapter {
     const disabled = this.options.accountPool?.disabledModelsFor(PROVIDER);
     const listed = disabled === void 0 || disabled.size === 0 ? visible : visible.filter((m) => !disabled.has(m.id));
     return listed.map((m) => {
-      const contextWindow = contextWindowFor(m.id);
+      const contextWindow = contextWindowFor(m.id, m.contextWindow);
       return {
         provider: PROVIDER,
         id: m.id,
         name: m.name,
         inputModalities: modalitiesFor(m.id),
-        maxTokens: CODEARTS_MAX_OUTPUT_TOKENS,
+        maxTokens: this.outputLimit(m),
         ...contextWindow === void 0 ? {} : { contextWindow }
       };
     });
   }
   async resolveModel(provider, model, _signal) {
     await this.ensureRemoteModels();
-    const remoteModel = this.remoteModels?.find((m) => m.id === model);
+    const remoteModel = this.findRemoteModel(model);
     const name2 = remoteModel?.name ?? model;
-    const contextWindow = contextWindowFor(model);
+    const contextWindow = contextWindowFor(model, remoteModel?.contextWindow);
     const resolved = {
       provider,
       id: model,
@@ -33304,7 +33309,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       inputModalities: modalitiesFor(model),
       // catalogFactsFor() forwards this as fact.maxTokens; without it the host
       // has no way to learn the ceiling and passes its own catalog value through.
-      defaultMaxTokens: CODEARTS_MAX_OUTPUT_TOKENS
+      defaultMaxTokens: this.outputLimit(remoteModel)
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
     resolved.reasoning = {
@@ -33360,8 +33365,10 @@ var CodeArtsAdapter = class extends LlmAdapter {
       messages.splice(messages.findIndex((m) => m.role === "system") + 1, 0, { role: "system", content: buildDsmlSystemPrompt(wireTools) });
       wireTools = void 0;
     }
+    const remoteModel = this.findRemoteModel(options.model);
+    const outputLimit = this.outputLimit(remoteModel);
     const body = JSON.stringify({
-      model: options.model,
+      model: remoteModel?.id ?? options.model,
       messages,
       stream: true,
       // prompt_cache_key 让服务端启用前缀缓存并在 usage 中返回 cached_tokens，
@@ -33391,7 +33398,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       // 因此这是上限而不只是默认值：调用方传来的更大值（宿主模型目录里别的
       // provider 带 384000）会被原样发出并触发 INVALID_REQUEST，必须收回；
       // 调用方主动设的较小值保留。
-      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
+      max_tokens: Math.min(options.maxTokens ?? outputLimit, outputLimit),
       ...wireTools !== void 0 && wireTools.length > 0 ? { tools: wireTools } : {}
     });
     const url = `${CHAT_API_BASE}/chat/completions`;
@@ -36295,28 +36302,9 @@ var LOBSTERAI_CALLBACK_PATH = "/auth/callback";
 var LOBSTERAI_REQUEST_TIMEOUT_MS = 3e4;
 var LOBSTERAI_LOGIN_TIMEOUT_MS = 10 * 60 * 1e3;
 var LOBSTERAI_VERSION_CACHE_TTL_MS = 12 * 60 * 60 * 1e3;
-function maskLobsteraiPhoneTail(value, visibleTail = 2) {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return trimmed;
-  const rebuild = (prefix, totalLength, tail) => {
-    const starCount = totalLength - prefix.length - tail.length;
-    return starCount < 0 ? trimmed : `${prefix}${"*".repeat(starCount)}${tail}`;
-  };
-  if (/^1\d{10}$/.test(trimmed)) {
-    return rebuild(trimmed.slice(0, 3), trimmed.length, trimmed.slice(-visibleTail));
-  }
-  const masked = /^(\d{3})(\*+)(\d+)$/.exec(trimmed);
-  if (masked !== null) {
-    const [, prefix, stars, suffix] = masked;
-    const totalLength = prefix.length + stars.length + suffix.length;
-    return rebuild(prefix, totalLength, suffix.slice(-visibleTail));
-  }
-  return trimmed;
-}
 function lobsteraiDisplayNickname(credential, fallbackId) {
   const nickname = typeof credential?.nickname === "string" ? credential.nickname.trim() : "";
-  if (nickname.length === 0) return fallbackId;
-  return maskLobsteraiPhoneTail(nickname);
+  return nickname || fallbackId;
 }
 function readStringField2(source, key) {
   const value = source[key];
@@ -45143,8 +45131,6 @@ var LobsteraiAuth = class extends Service3 {
       await flowOptions.pool.addAccount({
         id: flowOptions.accountId,
         provider: this.product.id,
-        // ⚠️ 用 `lobsteraiDisplayNickname`：服务端把**手机号本身**当昵称下发，
-        // 且只脱敏到「露末 4 位」，需归一化为末 2 位（用户要求 2026-09-27）。
         nickname: lobsteraiDisplayNickname(credential, flowOptions.accountId),
         enabled: true,
         credentialRef: flowOptions.refName ?? this.credentialRefName,
@@ -45298,30 +45284,7 @@ var LobsteraiAuth = class extends Service3 {
       warn: (message2) => this.ctx.logger?.warn?.(message2)
     });
   }
-  /**
-   * 一次性修复**老账号**的展示名：把手机号掩码归一化为「只露末 2 位」。
-   *
-   * ## 为什么需要它（用户要求 2026-09-27）
-   *
-   * > lobsterai 的用户名字显示的手机号尾号漏出 4 位，现在也改为只漏出 2 位
-   *
-   * ⚠️ 那个 `130****1100` 是**服务端下发的 `user.nickname` 原值**，不是本插件
-   * 截取的（实测四个账号登录响应即为此形态）。故只改代码只影响新登录账号，
-   * 已登录的老账号昵称仍是露 4 位 —— 启动时主动补一次。
-   *
-   * 与 `RaccoonAuth.repairAccountNicknames` / `TraeAuth.repairAccountNicknames`
-   * 同一模式（都是「服务端下发的名字不适合直接展示」）。
-   *
-   * ## 契约
-   *
-   * - **幂等**：`lobsteraiDisplayNickname` 对已归一化的值算出同一结果，
-   *   故不触发写入（只在**确实变化**时落盘）。
-   * - **失败不阻塞**：逐账号 catch，异常只记 warn。
-   * - **纯本地**：不发任何网络请求（掩码只依赖凭据里的昵称）。
-   * - **不误伤真实昵称**：非手机号形态（如 `用户26815487395`）原样保留。
-   *
-   * @returns 被修复的账号 id 列表（供日志）
-   */
+  /** Restore the original upstream nickname on previously formatted accounts. */
   async repairAccountNicknames(pool) {
     const repaired = [];
     let entries;
@@ -46073,7 +46036,7 @@ function fixNicknameMojibake(raw, uid) {
     } catch {
     }
   }
-  if (!/[\u4e00-\u9fff]/.test(raw)) return `\u7528\u6237${uid.slice(-4)}`;
+  if (!/[\u4e00-\u9fff]/.test(raw)) return `\u7528\u6237${uid}`;
   return raw;
 }
 function parseTraeCallbackDetailed(rawUrl) {
@@ -50421,11 +50384,11 @@ import { Service as Service9 } from "@deepseek-ai/cordis";
 
 // vendor/channel-pack/src/zcode.ts
 var PHONE_RE = /^1[3-9]\d{9}$/;
-function phoneFromUserId(userId) {
+function phoneFromUserId(userId, full = false) {
   if (typeof userId !== "string" || userId.length < 11) return void 0;
   const head = userId.slice(0, 11);
   if (!PHONE_RE.test(head)) return void 0;
-  return `${head.slice(0, 3)}****${head.slice(-4)}`;
+  return full ? head : `${head.slice(0, 3)}****${head.slice(-4)}`;
 }
 var ZCODE_APP_VERSION_FALLBACK = "3.14.3";
 function isUsableZcodeCredential(value) {
@@ -60791,12 +60754,26 @@ function buildRaccoonNickname(credential, fallbackId) {
   const nickname = typeof credential.nickname === "string" ? credential.nickname.trim() : "";
   const phone = typeof credential.phone === "string" ? credential.phone.trim() : "";
   const userId = typeof credential.user_id === "string" ? credential.user_id.trim() : "";
-  const suffix = phone.length >= 4 ? phone.slice(-4) : userId.length > 0 ? userId : "";
+  const suffix = phone || userId;
   if (nickname.length > 0) {
     return suffix.length > 0 && !nickname.includes(suffix) ? `${nickname} (${suffix})` : nickname;
   }
   if (suffix.length > 0) return `Raccoon ${suffix}`;
   return fallbackId;
+}
+// Use the public account fields, never the credential itself, in account.list.
+function accountDisplayIdentity(account, provider, credential) {
+  const plain = (value) => typeof value === "string" && value.trim() !== "" && !/\*{2,}/.test(value) ? value.trim() : void 0;
+  const details = credential ?? {};
+  const accountLabel = plain(details.account_label);
+  const name = plain(details.account_name) ?? (accountLabel !== void 0 && !/^(id:|设备)/.test(accountLabel) ? accountLabel : void 0);
+  const phone = plain(details.phone) ?? (provider === ZCODE.id ? phoneFromUserId(details.user_id, true) : void 0);
+  const id = plain(details.uid) ?? plain(details.user_id) ?? plain(details.account_id);
+  const nickname = name ?? phone ?? plain(details.email)
+    ?? (provider === TRAE.id ? id : void 0)
+    ?? plain(details.nickname) ?? plain(account.nickname) ?? id ?? account.id;
+  if (provider !== ZCODE.id) return { nickname };
+  return { nickname, ...(name !== void 0 ? { accountName: name } : {}), ...(phone !== void 0 ? { phone } : {}) };
 }
 var PERMANENT_LOCK_PROVIDERS = /* @__PURE__ */ new Set([
   LOOMY.id,
@@ -61229,28 +61206,11 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
     }
   });
   async function enrichAccountIdentity(accounts, provider) {
-    if (provider !== ZCODE.id) return [...accounts];
-    const out = [];
-    for (const account of accounts) {
-      try {
-        const resolved = await ctx.credentials.resolve(credentialRef13(account.credentialRef));
-        if (!resolved) {
-          out.push(account);
-          continue;
-        }
-        const credential = JSON.parse(resolved.value);
-        const accountName = typeof credential.account_name === "string" && credential.account_name.trim().length > 0 ? credential.account_name.trim() : typeof credential.account_label === "string" && credential.account_label.trim().length > 0 && !/^id:/.test(credential.account_label) && !/^设备/.test(credential.account_label) ? credential.account_label.trim() : void 0;
-        const phone = typeof credential.phone === "string" && credential.phone.trim().length > 0 ? credential.phone.trim() : phoneFromUserId(credential.user_id);
-        out.push({
-          ...account,
-          ...accountName !== void 0 ? { accountName } : {},
-          ...phone !== void 0 ? { phone } : {}
-        });
-      } catch {
-        out.push(account);
-      }
-    }
-    return out;
+    return await Promise.all(accounts.map(async (account) => {
+      const credential = await pool.resolveCredentialByRef(account.credentialRef);
+      const identity = accountDisplayIdentity(account, provider, credential);
+      return { ...account, ...identity };
+    }));
   }
   function buildZcodeBalance(result) {
     const packages = result.buckets.map((bucket) => {
@@ -61419,8 +61379,6 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
           started.result.then(async (loginResult) => {
             const credential = parseLobsteraiCredential(loginResult.access);
             await pool.updateAccount(id, {
-              // ⚠️ 用 `lobsteraiDisplayNickname`：服务端把**手机号本身**当昵称
-              // 下发且只脱敏到「露末 4 位」，需归一化为末 2 位（用户要求）。
               nickname: lobsteraiDisplayNickname(credential, id),
               expiresAt: credential !== void 0 ? lobsteraiCredentialExpiresAtMs(credential) : void 0,
               refreshable: credential !== void 0 && isLobsteraiRefreshable(credential)
@@ -61538,9 +61496,7 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             const result = await loomy.persistWechatLogin(login, { refName });
             const credential = JSON.parse(result.access);
             await pool.updateAccount(id, {
-              // 用手机号尾号让多账号可区分（Loomy 无独立昵称接口；
-              // 微信昵称可能有，优先用它）。
-              nickname: login.nickname !== void 0 && login.nickname.length > 0 ? login.nickname : credential.phone.length >= 4 ? `Loomy ${credential.phone.slice(-4)}` : id,
+              nickname: login.nickname !== void 0 && login.nickname.length > 0 ? login.nickname : credential.phone || id,
               expiresAt: result.expires > 0 ? result.expires : void 0,
               // ⚠️ 恒 false：Loomy 无续期端点。
               refreshable: false
@@ -61574,16 +61530,6 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             const result = await raccoon.persistLogin(credential, { refName });
             const saved = JSON.parse(result.access);
             await pool.updateAccount(id, {
-              // ⚠️ 服务端的 `name` 是**自动生成的默认名**（本机账号是
-              // `RaccoonAva`，即「Raccoon」+ 随机串），微信扫码**不回传微信昵称**
-              //（`wechat_bindings` 只有绑定 id 与时间，无昵称/头像）。
-              // 它是账号的**正式名字**（JWT payload 里也有 `name`，官方客户端
-              // 就显示它），故**保留**；但若注册第二个账号，服务端很可能又给一个
-              // 相近的默认名 → 多账号重名、无法区分。
-              //
-              // 故追加**手机号尾号**消歧：`RaccoonAva (1100)`。
-              // 与 Loomy 的 `Loomy 2222` 同策略（那边没有真实名字可用，
-              // 这边有，所以保留原名再挂尾号）。
               nickname: buildRaccoonNickname(saved, id),
               expiresAt: result.expires > 0 ? result.expires : void 0,
               // ⚠️ raccoon **有** refresh 端点，与 Loomy（恒 false）不同。
@@ -61910,8 +61856,7 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
           });
           const credential = JSON.parse(result.access);
           await pool.updateAccount(req.accountId, {
-            // Loomy 无昵称接口，用手机号尾号让多账号可区分（比 `loomy-xxxx` 有用）。
-            nickname: credential.phone.length >= 4 ? `Loomy ${credential.phone.slice(-4)}` : req.accountId,
+            nickname: credential.phone || req.accountId,
             expiresAt: result.expires > 0 ? result.expires : void 0,
             // ⚠️ 恒 false：Loomy 无续期端点。
             refreshable: false
@@ -62189,13 +62134,13 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
           };
         }
         if (req.provider === TRAE.id) {
-          const accounts2 = await pool.listAccounts(req.provider);
-          return {
-            ok: true,
-            value: {
-              accounts: accounts2.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null }))
-            }
-          };
+          const accounts = await pool.listAccounts(req.provider);
+          const results = await collectCreditsStatus(accounts, TRAE, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, product) => fetchTraeCheckinStatus(credential, product, fetch),
+            warn: (msg) => ctx.logger?.warn?.(msg)
+          });
+          return { ok: true, value: { accounts: results } };
         }
         if (req.provider === CLINE.id) {
           const accounts2 = await pool.listAccounts(req.provider);

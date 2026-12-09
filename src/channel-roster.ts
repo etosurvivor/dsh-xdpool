@@ -106,7 +106,7 @@ export const REGISTERED_CHANNELS: readonly ChannelDescriptor[] = [
     accent: '#00BFA6',
     note: '手机号注册即送免费额度，按天重置',
     login: 'browser',
-    credits: {'claim':true},
+    credits: {'claim':true,'status':true},
   },
   {
     id: 'cline',

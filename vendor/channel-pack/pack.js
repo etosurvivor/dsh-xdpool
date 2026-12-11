@@ -39850,10 +39850,40 @@ function traeSOLOHeaders(credential, product, stream, machineIdGeneration = 0) {
   if (credential.machine_id.length > 0) {
     headers["X-Machine-Id"] = deriveRotatingMachineId(credential.machine_id, machineIdGeneration);
   }
-  if (credential.device_id.length > 0) {
-    headers["X-Device-Id"] = credential.device_id;
+  const deviceId = traeSOLODeviceId(credential);
+  if (deviceId.length > 0) {
+    headers["X-Device-Id"] = deviceId;
   }
   return headers;
+}
+/**
+ * The `X-Device-Id` a SOLO chat request carries.
+ *
+ * The desktop client sends a 16-digit DECIMAL id (`2763529818735452`), derived
+ * per user. A credential captured from the client stores a 32-char HEX id
+ * (`c02e995f209549d7b4d981cf285eae42`) — a different shape entirely.
+ *
+ * Replaying the credential's own hex value is rejected with SSE `code:4011`
+ * ("requests have exceeded the rate limit") on every account and every model,
+ * while the client's decimal id succeeds on the same account and token
+ * (verified 2026-12-11 across all 5 accounts). The hex value therefore marks the
+ * request as not coming from the client, and 4011 is a fingerprint rejection
+ * rather than a real quota error — which is why it looked like a cooldown.
+ *
+ * So derive the id the way the client does, from the user id, and never replay
+ * a stored hex id. `deriveDeviceId15` is the same generator the check-in path
+ * already uses against this account.
+ */
+function traeSOLODeviceId(credential) {
+  const uid = typeof credential.uid === "string" ? credential.uid.trim() : "";
+  if (uid.length > 0) {
+    const derived = deriveDeviceId15(uid);
+    if (derived.length > 0) return derived;
+  }
+  // No uid: a hex-shaped stored id is exactly the rejected shape, so fall back
+  // to the stored value only when it already looks like the client's decimal id.
+  const stored = typeof credential.device_id === "string" ? credential.device_id.trim() : "";
+  return /^\d{15,16}$/u.test(stored) ? stored : "";
 }
 function traeCheckinHeaders(credential, product, userId) {
   const deviceId = deriveDeviceId15(userId);
@@ -40223,7 +40253,7 @@ function parseTraeBatchModelList(body, channelPriority = TRAE_CHANNELS) {
       const incumbentHasEffort = declaresReasoningOptions(incumbent);
       const candidateHasEffort = declaresReasoningOptions(model);
       if (incumbentHasEffort && !candidateHasEffort) continue;
-      if (incumbentHasEffort && candidateHasEffort) {
+      if (incumbentHasEffort === candidateHasEffort) {
         if (rankOf(channel) >= (chosenRank.get(model.id) ?? 0)) continue;
       }
       byId.set(model.id, model);
@@ -40479,7 +40509,11 @@ var SESSION_DEAD_MARKERS = [
 ];
 var PLAN_LIMIT_MARKERS = ['"code":1005', "1005"];
 var QUOTA_EXCEEDED_MARKERS = ["4008", '"code":4008', "quota", "exceeded the quota"];
+function hasTraeDailyLimit(body) {
+  return /(?:"code"\s*:|\bcode\s*=)\s*"?4011\b/iu.test(body);
+}
 function classifyTraeError(status, body) {
+  if (hasTraeDailyLimit(body)) return "soft-rate";
   const lower = body.toLowerCase();
   for (const marker of PLAN_LIMIT_MARKERS) {
     if (body.includes(marker) && (body.includes("plan") || lower.includes("plan"))) {
@@ -40488,9 +40522,6 @@ function classifyTraeError(status, body) {
   }
   for (const marker of QUOTA_EXCEEDED_MARKERS) {
     if (body.includes(marker)) return "quota-exceeded";
-  }
-  if (body.includes("4011") || body.includes('"code":4011')) {
-    return "soft-rate";
   }
   if (status === 401) {
     for (const marker of SESSION_DEAD_MARKERS) {
@@ -40556,7 +40587,13 @@ var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
 var TRAE_MAX_ROTATE = 3;
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
-  return code === 1005 || code === 4008 || code === 4011;
+  return code === 1005 || code === 4008;
+}
+function traePoolCooldownUntil(pool, provider, model, nowMs) {
+  const accounts = pool?.listAccountsByProvider(provider).filter((account) => account.enabled) ?? [];
+  if (accounts.length === 0) return void 0;
+  const until = Math.min(...accounts.map((account) => account.modelRateLimits?.[model] ?? 0));
+  return Number.isFinite(until) && until > nowMs ? until : void 0;
 }
 var TRAE_MACHINE_ID_ROTATE_EVERY = 4;
 function errorMessage5(error) {
@@ -40969,6 +41006,16 @@ var TraeAdapter = class extends LlmAdapter5 {
     };
   }
   async *stream(options) {
+    const now = Date.now();
+    const cooldownUntil = traePoolCooldownUntil(this.options.accountPool, this.product.id, options.model, now);
+    if (cooldownUntil !== void 0) {
+      const waitMs = cooldownUntil - now;
+      throw new LlmError8(
+        `trae: 模型 ${options.model} 的已启用账号均在限流冷却中，约 ${Math.ceil(waitMs / 6e4)} 分钟后可重试`,
+        "RATE_LIMIT",
+        { status: 429, providerRetryAfterMs: waitMs }
+      );
+    }
     await this.ensureRemoteModels();
     let credential = await this.options.resolveCredential(options.model);
     if (credential === void 0 || isTraeExpired(credential)) {
@@ -41056,7 +41103,9 @@ var TraeAdapter = class extends LlmAdapter5 {
     const bodyObj = transformToSOLOBody(openaiBody, void 0, this.channelFor(options.model));
     const body = JSON.stringify(bodyObj);
     let response = await this.send(credential, body, options);
-    if (!response.ok && (response.status === 401 || response.status === 403)) {
+    let errorText = response.ok ? "" : await response.text().catch(() => "");
+    let lastKind = response.ok ? "none" : classifyTraeError(response.status, errorText);
+    if (lastKind !== "soft-rate" && (response.status === 401 || response.status === 403)) {
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
@@ -41064,11 +41113,14 @@ var TraeAdapter = class extends LlmAdapter5 {
       }
       credential = refreshed;
       response = await this.send(credential, body, options);
+      errorText = response.ok ? "" : await response.text().catch(() => "");
+      lastKind = response.ok ? "none" : classifyTraeError(response.status, errorText);
     }
     if (!response.ok) {
-      let errorText = await response.text().catch(() => "");
       let lastStatus = response.status;
-      let lastKind = classifyTraeError(response.status, errorText);
+      if (lastKind === "soft-rate") {
+        throw await this.rateLimitError(credential, options.model, response, errorText);
+      }
       if (this.options.accountPool && shouldRotateTraeAccount(lastKind)) {
         const tried = /* @__PURE__ */ new Set();
         if (currentAccountId) tried.add(currentAccountId);
@@ -41092,12 +41144,15 @@ var TraeAdapter = class extends LlmAdapter5 {
           currentAccountId = next.entry.id;
           response = await this.send(credential, body, options);
           if (response.ok) {
-            yield* this.consumeSse(response, options);
+            yield* this.consumeSse(response, options, credential);
             return;
           }
           errorText = await response.text().catch(() => "");
           lastStatus = response.status;
           lastKind = classifyTraeError(response.status, errorText);
+          if (lastKind === "soft-rate") {
+            throw await this.rateLimitError(credential, options.model, response, errorText);
+          }
           if (!shouldRotateTraeAccount(lastKind)) break;
         }
         throw new LlmError8(
@@ -41116,7 +41171,7 @@ var TraeAdapter = class extends LlmAdapter5 {
     let rotateBudget = TRAE_MAX_ROTATE - 1;
     for (let attempt = 0; ; attempt++) {
       try {
-        yield* this.consumeSse(response, options);
+        yield* this.consumeSse(response, options, credential);
         return;
       } catch (error) {
         if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {
@@ -41147,6 +41202,9 @@ var TraeAdapter = class extends LlmAdapter5 {
           if (!response.ok) {
             const text = await response.text().catch(() => "");
             const kind = classifyTraeError(response.status, text);
+            if (kind === "soft-rate") {
+              throw await this.rateLimitError(credential, options.model, response, text);
+            }
             if (!shouldRotateTraeAccount(kind)) {
               throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
             }
@@ -41160,10 +41218,29 @@ var TraeAdapter = class extends LlmAdapter5 {
         response = await this.send(credential, body, options);
         if (!response.ok) {
           const text = await response.text().catch(() => "");
+          if (classifyTraeError(response.status, text) === "soft-rate") {
+            throw await this.rateLimitError(credential, options.model, response, text);
+          }
           throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
         }
       }
     }
+  }
+  async rateLimitError(credential, model, response, detail, dailyLimit = hasTraeDailyLimit(detail)) {
+    const now = Date.now();
+    const retryAfter = retryAfterMsFromResponse(response.headers, now);
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+      ? retryAfter
+      : dailyLimit ? nextUtc8DayStartMs(now) - now : TRAE_RATE_LIMIT_FALLBACK_MS;
+    const pool = this.options.accountPool;
+    if (pool !== void 0) {
+      const accountId = await pool.findAccountIdByCredential(this.product.id, credential.access_token).catch(() => "");
+      if (accountId) await pool.updateModelRateLimit(accountId, model, Date.now() + waitMs).catch(() => {});
+    }
+    const message2 = dailyLimit
+      ? "TRAE 插件通道今日问答用量已达上限（4011），请在额度重置后再试"
+      : `trae: ${errorDetail5(detail) || "upstream rate limit"}`;
+    return new LlmError8(message2, "RATE_LIMIT", { status: 429, providerRetryAfterMs: waitMs });
   }
   /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
   async send(credential, body, options) {
@@ -41218,7 +41295,7 @@ var TraeAdapter = class extends LlmAdapter5 {
    * data:{"code":4008,"message":"quota exceeded"}
    * ```
    */
-  async *consumeSse(response, options) {
+  async *consumeSse(response, options, credential) {
     if (!response.body) throw new LlmError8("trae: empty model response body", "EMPTY_RESPONSE");
     const blocks = [];
     let nextIndex = 0;
@@ -41385,6 +41462,10 @@ var TraeAdapter = class extends LlmAdapter5 {
                   streamEnded = true;
                   break;
                 case "error": {
+                  if (ev.errorCode === 4011) {
+                    await reader.cancel().catch(() => {});
+                    throw await this.rateLimitError(credential, options.model, response, ev.errorMessage ?? "", true);
+                  }
                   if (ev.errorCode !== void 0 && ev.errorMessage !== void 0) {
                     const message2 = traeStreamErrorMessage(ev.errorCode, ev.errorMessage, options.model);
                     if (isRotatableStreamError(ev.errorCode) && !gotAnyContent) {

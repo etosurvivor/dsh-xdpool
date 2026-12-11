@@ -29,6 +29,7 @@ async function setup(input: {
   idleMs?: number
 }) {
   const attempted: string[] = []
+  const diagnostics: string[] = []
   const usageRecorder = new UsageRecorder()
   const llm: ChannelLaneLlm = {
     listModels: async () => [{ id: 'flash' }],
@@ -50,6 +51,7 @@ async function setup(input: {
   const catalog = new AggregateCatalog(() => store, () => poolCatalog.current(), () => hosts)
   await catalog.refresh()
   const shim = createWorkBuddyShim({ pool, client, catalog: poolCatalog, channels, usageRecorder,
+    logger: { warn: message => diagnostics.push(String(message)), error: () => {} },
     aggregate: { catalog, readStore: () => store }, comboTimeouts: { firstOutputMs: input.firstMs ?? 450, idleMs: input.idleMs ?? 160 } })
   close.push(() => shim.close())
   await shim.ready
@@ -58,8 +60,19 @@ async function setup(input: {
     body: JSON.stringify({ model: 'combo:timeout', stream, messages: [{ role: 'user', content: 'test' }] }),
     ...(signal === undefined ? {} : { signal }),
   })
-  return { ask, attempted, usageRecorder, lastRoute: () => shim.routeLastUsed('timing-test', 'combo:timeout') }
+  return { ask, attempted, diagnostics, usageRecorder, lastRoute: () => shim.routeLastUsed('timing-test', 'combo:timeout') }
 }
+
+it('records a host 429 as cooling and serves the next model', async () => {
+  const x = await setup({ loomyStream: () => (async function* () {
+    yield { type: 'finish', reason: { kind: 'error', failure: { message: 'Please wait', code: 'RATE_LIMIT', status: 429 } } }
+  })() })
+  const response = await x.ask()
+  expect(response.status).toBe(200)
+  expect(await response.text()).toContain('fallback reply')
+  expect(x.attempted).toEqual(['loomy', 'trae'])
+  expect(x.diagnostics).toContainEqual(expect.stringContaining('skipped loomy:flash: cooling (429)'))
+})
 
 async function upstream(write: (response: import('node:http').ServerResponse) => void): Promise<Server> {
   const server = createServer((_request, response) => {

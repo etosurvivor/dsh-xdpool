@@ -58,6 +58,13 @@ import {
   withRouteStreamTimeout, type ModelOutputPhase, type RouteDecodeSample, type RouteReading,
 } from './route-stream.ts'
 import type { ChannelAccountRouting } from './channel-account-routing.ts'
+
+class ChannelReplyError extends Error {
+  constructor(message: string, readonly status: number | undefined) {
+    super(message)
+  }
+}
+
 export interface ShimLogger {
   info?(...args: unknown[]): void
   warn(...args: unknown[]): void
@@ -1458,9 +1465,8 @@ function withBareModelId(raw: string, modelId: string): string {
         ...(attemptedAccountId === undefined ? {} : { account: createHash('sha256').update(attemptedAccountId).digest('hex').slice(0, 12) }),
         ...details })
       logger?.warn?.(`heybash-xdpool: chain ${row.id} skipped ${member}: ${kind} (${String(status)}); trying next`)
-      if (kind === 'timeout') {
-        // Skip the stalled model for this request, including any other account
-        // for the same member. Account-local refusals still rotate accounts.
+      if (kind === 'timeout' || (kind === 'cooling' && member.startsWith('trae:'))) {
+        // A stalled model or a TRAE throttle stops attempts on that member for this turn.
         for (let i = remainingCandidates.length - 1; i >= 0; i -= 1) {
           if (remainingCandidates[i]?.modelId === member) remainingCandidates.splice(i, 1)
         }
@@ -1604,7 +1610,7 @@ function withBareModelId(raw: string, modelId: string): string {
               if (event.finishReason === 'abort') throw memberSignal.reason ?? new Error('channel aborted the response')
               if (event.finishReason !== '') finishReason = event.finishReason
             } else if (event.kind === 'failed') {
-              throw new Error(event.message)
+              throw new ChannelReplyError(event.message, event.status)
             } else {
               // `channels.turn` yields a structured delta (OpenAI-shaped already),
               // so it is passed through untouched rather than re-mapped.
@@ -1661,14 +1667,15 @@ function withBareModelId(raw: string, modelId: string): string {
           if (signal.aborted) return
           const message = error instanceof Error ? error.message : String(error)
           const idle = timedOut(error)
-          const kind = idle ? 'timeout' : error instanceof ChannelRequestError ? 'client' : 'server'
-          const reason = /\b429\b|rate.?limit/iu.test(message) ? 'rate_limit'
+          const cooling = error instanceof ChannelReplyError && error.status === 429
+          const kind = idle ? 'timeout' : cooling ? 'cooling' : error instanceof ChannelRequestError ? 'client' : 'server'
+          const reason = cooling || /\b429\b|rate.?limit/iu.test(message) ? 'rate_limit'
             : /\b(?:401|403)\b|unauthori[sz]ed/iu.test(message) ? 'authentication'
               : idle ? 'timeout'
                   : /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE/iu.test(message) ? 'network' : 'upstream_error'
           last = {
             kind,
-            status: idle ? 504 : kind === 'client' ? 400 : 502,
+            status: idle ? 504 : cooling ? 429 : kind === 'client' ? 400 : 502,
             message: `channel ${channelTarget.channel}: ${message}`,
           }
           noteSwitch(member.modelId, kind, last.status, { reason, ...routeErrorDetails(message), ...(idle ? { timeoutPhase } : {}) })

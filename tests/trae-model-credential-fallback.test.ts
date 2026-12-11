@@ -22,3 +22,41 @@ describe('TRAE model discovery with pooled credentials', () => {
     expect(resolve).toHaveBeenCalledWith('enabled-ref')
   })
 })
+
+describe('TRAE model catalog channel priority', () => {
+  const parserStart = pack.indexOf('function readContextWindowField(')
+  const parserEnd = pack.indexOf('function generateMachineId()', parserStart)
+  const readersStart = pack.indexOf('function readStringField3(', parserEnd)
+  const readersEnd = pack.indexOf('var TRAE_DEFAULT_MODEL', readersStart)
+  const parseCatalog = new Function(`
+    ${pack.slice(parserStart, parserEnd)}
+    ${pack.slice(readersStart, readersEnd)}
+    return parseTraeBatchModelList;
+  `)() as (body: unknown, priority: string[]) => { id: string; function: string }[]
+
+  const model = 'deepseek-v4.1-flash'
+  const priority = ['solo_agent', 'solo_work_lite']
+  const group = (channel: string, reasoning: boolean) => ({
+    function: channel,
+    config_info_list: [{
+      config_name: model,
+      usage: 'chat_completion',
+      config_switch: true,
+      ...(reasoning ? { reasoning_effort_config: { options: ['high'] } } : {}),
+    }],
+  })
+
+  it.each([
+    [false, false, 'solo_agent'],
+    [true, true, 'solo_agent'],
+    [false, true, 'solo_work_lite'],
+    [true, false, 'solo_agent'],
+  ])('selects %s/%s reasoning channels by capability and priority', (agentReasoning, workReasoning, expected) => {
+    const groups = [group('solo_agent', agentReasoning), group('solo_work_lite', workReasoning)]
+    for (const function_configs of [groups, [...groups].reverse()]) {
+      expect(parseCatalog({ function_configs }, priority)).toEqual([
+        expect.objectContaining({ id: model, function: expected }),
+      ])
+    }
+  })
+})

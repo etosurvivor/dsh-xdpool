@@ -19,7 +19,12 @@ import { createElement as h } from 'react'
 import { SIDEBAR_ROW_FIELD, readSidebarRow } from './sidebar-row.ts'
 import { DIST_OPTIONS, distHint, distLabel } from './distribution.ts'
 import { automationGroup, automationNote } from './automation-note.ts'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+// `@deepseek-ai/dsh-client-ui-settings-plugins/client` was imported here for its
+// type augmentations only, and nothing in this tree registers into the
+// `settings.plugins.*` slots it declares. That package stopped at 0.2.2 and is
+// absent from DSH 0.3.0, so keeping the import made the bundle require a module
+// no 0.3.0 host can serve. Its declarations are not needed: this card mounts
+// through `settings.section`, declared by `dsh-client-ui-settings`.
 import {
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_IGNORE_PATH,

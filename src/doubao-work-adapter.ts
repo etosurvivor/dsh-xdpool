@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+// `ToolCallId` comes from the package root, not the `./brand` subpath: DSH 0.3.0
+// dropped that subpath from `dsh-llm`'s `exports`, and the root has re-exported
+// it since 0.1.5 — one import form that loads on every host line.
+import { LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm/types'
 import { DOUBAO_WORK_MODEL, requestDoubaoText } from './doubao-work-direct.ts'
 import type { DoubaoWorkSession } from './doubao-work-auth.ts'

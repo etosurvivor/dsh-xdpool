@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+// `ReasoningEffortId` and `ToolCallId` come from the package root, not the
+// `./brand` subpath: DSH 0.3.0 dropped that subpath from `dsh-llm`'s `exports`,
+// and the root has re-exported both brands since 0.1.5 — one import form that
+// loads on every host line this plugin supports.
+import { LlmAdapter, ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm/types'
 import { DOUBAO_CONTEXT_WINDOW } from './doubao-catalog.ts'
 import { decodeDoubaoToolResponse, doubaoPrompt } from './doubao-work-adapter.ts'

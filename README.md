@@ -99,7 +99,7 @@ WorkBuddy 国内版与国际版可分别加入路由，国际版使用其账号�
 
 ## 安装
 
-DSH 0.2.0 起，设置面板使用平级标签。安装后从左侧栏 **Heybash-Xdpool** 进入，或按 `Ctrl+Alt+,` 打开设置并选择 **Heybash**。
+本插件适用于 DSH `0.1.5-rc.1` 至 `0.3.x`（`engines.dsh` 为 `>=0.1.5-rc.1 <0.4.0`）。DSH 0.2.0 起，设置面板使用平级标签。安装后从左侧栏 **Heybash-Xdpool** 进入，或按 `Ctrl+Alt+,` 打开设置并选择 **Heybash**。
 
 从 npm 安装 Heybash（推荐）：
 
@@ -108,6 +108,8 @@ dsh plugin --profile desktop add heybash-xdpool
 ```
 
 也可在 DSH「插件」页面的安装入口输入 `heybash-xdpool`。已有上游 `dsh-xdpool` 的同事应先停用并卸载旧插件，再安装 Heybash，避免同时加载两个模型池；保留原有数据目录即可复用账号与配置。
+
+版本对应：`heybash-xdpool` 1.2.7 起同时支持 DSH 0.2.x 与 0.3.x；1.2.6 及更早版本在 0.3.0 上会以 `ERR_PACKAGE_PATH_NOT_EXPORTED`（`dsh-llm` 的 `./brand` 子路径）启用失败，升级到 1.2.7 即可。
 
 本地开发安装：
 

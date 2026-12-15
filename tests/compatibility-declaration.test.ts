@@ -20,6 +20,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { REQUEST_IMAGE_BUDGETS } from '../src/adapter.ts'
 
 const ROOT = join(import.meta.dirname, '..')
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
@@ -111,6 +112,20 @@ describe('the source imports only subpaths every supported host exports', () => 
     // module the host cannot serve.
     const inject = (pkg as unknown as { dsh?: { client?: { inject?: string[] } } }).dsh?.client?.inject ?? []
     expect(inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
+  })
+})
+
+describe('image request budgets for manually resolved pi-ai profiles', () => {
+  it('supplies the DSH 0.3 limits while retaining the DSH 0.2 per-image cap', () => {
+    expect(REQUEST_IMAGE_BUDGETS).toMatchObject({
+      maxRequestImageBytes: 20 * 1024 * 1024,
+      maxRequestImages: 50,
+      imageOffloadCountQuantum: 10,
+      requestImageBudgetCount: 20,
+      requestImagePixelBudget: 2048 * 2048,
+      maxImageBytes: 1024 * 1024,
+      requestImageMaxBytes: 1024 * 1024,
+    })
   })
 })
 

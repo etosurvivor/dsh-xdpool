@@ -90,11 +90,17 @@ export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
 // Let the router time individual members before the buffered reply reaches
 // pi-ai. Use the largest supported timer only for route-model transport.
 const ROUTE_TRANSPORT_TIMEOUT_MS = 2_147_483_647
-/** Image-request budgets at the dsh-llm-pi-ai defaults. */
+const MAX_IMAGE_BYTES = 1024 * 1024
+// These profiles bypass the host's config resolver. Keep both generations'
+// per-image cap fields and supply the additional request limits used by 0.3.
 export const REQUEST_IMAGE_BUDGETS = {
-  maxRequestImageBytes: 20_971_520,
-  requestImagePixelBudget: 4_194_304,
-  requestImageMaxBytes: 1_048_576,
+  maxRequestImageBytes: 20 * 1024 * 1024,
+  maxRequestImages: 50,
+  imageOffloadCountQuantum: 10,
+  requestImageBudgetCount: 20,
+  requestImagePixelBudget: 2048 * 2048,
+  maxImageBytes: MAX_IMAGE_BYTES,
+  requestImageMaxBytes: MAX_IMAGE_BYTES,
 } as const
 /**
  * Inert pi-ai auth plane. The route authenticates only through the shim shared

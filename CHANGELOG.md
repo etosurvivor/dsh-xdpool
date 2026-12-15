@@ -1,5 +1,9 @@
 # Heybash
 
+## 1.2.8 — 修复 DSH 0.3 发图失败
+
+- 修复 DSH 0.3 上通过 WorkBuddy、聚合路由和 Magpie 发送图片时的 `INVALID_ATTACHMENT_REF` 错误，保留旧版宿主的图片输入兼容。
+
 ## 1.2.7 — 兼容 DeepSeek Harness 0.3.0
 
 - 修复在 DSH 0.3.0 上启用即失败的问题。0.3.0 取消了 `@deepseek-ai/dsh-llm` 的 `./brand` 子路径导出，插件内的豆包适配器仍从该子路径取 `ToolCallId`、`ReasoningEffortId`，导入即抛 `ERR_PACKAGE_PATH_NOT_EXPORTED`，整个插件无法激活。改从包主入口导入，0.1.5 起的主入口一直导出这两个符号，因此同一份构建仍适用于 0.1.x 和 0.2.x。

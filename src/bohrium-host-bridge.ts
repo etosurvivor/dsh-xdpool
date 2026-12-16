@@ -329,6 +329,34 @@ function answerFromEvents(body: Record<string, unknown>, runId: string): Assista
  * desktop client is touched, and the flattened prompt is the model-facing text.
  */
 export async function runBohriumTurn(input: BohriumRunInput): Promise<BohriumRunResult> {
+  let text = ''
+  let model = input.modelOptionId
+  let usage: BohriumRunResult['usage']
+  for await (const event of streamBohriumTurn(input)) {
+    if (event.type === 'text') text += event.delta
+    else if (event.type === 'usage') usage = event.usage
+    else if (event.type === 'finish') model = event.model
+  }
+  return { text, model, ...(usage === undefined ? {} : { usage }) }
+}
+
+/** One incremental host event while a run streams. */
+export type BohriumStreamEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'reasoning'; delta: string }
+  | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; reasoningTokens: number; cachedTokens: number } }
+  | { type: 'finish'; model: string }
+
+/**
+ * Run one turn through the local Brain host and stream its deltas.
+ *
+ * The chat POST starts a run and returns a workflow id; `GET /api/v1/chat/stream`
+ * then pushes `reasoning-delta` / `text-delta` / `done` as server-sent events.
+ * Usage is not on that stream, so on `done` we read it once from the session's
+ * diagnostic events. Every call uses a fresh session, so the user's own client
+ * conversations are never touched.
+ */
+export async function* streamBohriumTurn(input: BohriumRunInput): AsyncGenerator<BohriumStreamEvent> {
   const { endpoint } = input
   const sessionId = randomUUID()
   const generation = await mintBohriumGeneration(endpoint, sessionId, input.signal)
@@ -352,34 +380,108 @@ export async function runBohriumTurn(input: BohriumRunInput): Promise<BohriumRun
   }
 
   const deadline = Date.now() + (input.timeoutMs ?? 5 * 60_000)
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 700))
+  const response = await fetch(
+    `${endpoint.hostBase}/api/v1/chat/stream?workflowId=${encodeURIComponent(runId)}`,
+    {
+      headers: { authorization: `Bearer ${endpoint.hostToken}`, accept: 'text/event-stream', ...credential },
+      signal: input.signal,
+    },
+  )
+  if (!response.ok || response.body === null) {
+    throw new BohriumHostError(`本机玻尔 host 事件流不可用（${String(response.status)}）`, 502)
+  }
+
+  let finished = false
+  for await (const frame of sseFrames(response.body)) {
+    if (Date.now() > deadline) throw new BohriumHostError('等待玻尔 run 完成超时', 504)
     if (input.signal.aborted) throw new BohriumHostError('请求已取消', 499, 'ABORTED')
-    const eventsResponse = await fetch(
-      `${endpoint.hostBase}/api/v1/sessions/${sessionId}/diagnostic-events`,
-      { headers: { authorization: `Bearer ${endpoint.hostToken}`, ...credential }, signal: input.signal },
-    )
-    if (!eventsResponse.ok) continue
-    const body = await eventsResponse.json() as Record<string, unknown>
-    const runs = Array.isArray(body['runs']) ? body['runs'] as unknown[] : []
-    const run = runs.find(raw => raw !== null && typeof raw === 'object'
-      && (raw as Record<string, unknown>)['id'] === runId) as Record<string, unknown> | undefined
-    const state = run?.['state']
-    if (state === 'failed') {
-      const error = run?.['error']
-      throw new BohriumHostError(typeof error === 'string' && error !== '' ? error : '玻尔 run 失败', 502)
-    }
-    if (state === 'completed') {
-      const answer = answerFromEvents(body, runId)
-      if (answer === undefined) {
-        // Completed with an empty answer is still an answer; report it so the
-        // caller does not retry forever.
-        return { text: '', model: input.modelOptionId }
-      }
-      return answer
+    const event = frame.event
+    const data = frame.data
+    if (event === 'reasoning-delta') {
+      const delta = typeof data['delta'] === 'string' ? data['delta'] : ''
+      if (delta !== '') yield { type: 'reasoning', delta }
+    } else if (event === 'text-delta') {
+      const delta = typeof data['delta'] === 'string' ? data['delta'] : ''
+      if (delta !== '') yield { type: 'text', delta }
+    } else if (event === 'error') {
+      const message = typeof data['message'] === 'string' ? data['message'] : '玻尔 run 失败'
+      throw new BohriumHostError(message, 502)
+    } else if (event === 'done') {
+      finished = true
+      break
     }
   }
-  throw new BohriumHostError('等待玻尔 run 完成超时', 504)
+  if (!finished) throw new BohriumHostError('玻尔 run 事件流提前结束', 502)
+
+  // Usage and the resolved model are only in the session snapshot.
+  const usage = await readRunAnswer(endpoint, sessionId, runId, credential, input.signal)
+  if (usage.usage !== undefined) yield { type: 'usage', usage: usage.usage }
+  yield { type: 'finish', model: usage.model === '' ? input.modelOptionId : usage.model }
+}
+
+/** Split an SSE body into `{event,data}` frames, ignoring comments/heartbeats. */
+async function* sseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<{ event: string; data: Record<string, unknown> }> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let sep = buffer.indexOf('\n\n')
+      while (sep >= 0) {
+        const block = buffer.slice(0, sep)
+        buffer = buffer.slice(sep + 2)
+        const frame = parseFrame(block)
+        if (frame !== undefined) yield frame
+        sep = buffer.indexOf('\n\n')
+      }
+    }
+    const last = parseFrame(buffer)
+    if (last !== undefined) yield last
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/** Parse one SSE block into its event name and JSON payload. */
+function parseFrame(block: string): { event: string; data: Record<string, unknown> } | undefined {
+  let event = ''
+  const dataLines: string[] = []
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim()
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+  }
+  if (event === '' && dataLines.length === 0) return undefined
+  let data: Record<string, unknown> = {}
+  if (dataLines.length > 0) {
+    try {
+      const parsed = JSON.parse(dataLines.join('\n')) as unknown
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Record<string, unknown>
+    } catch {
+      return undefined
+    }
+  }
+  return { event, data }
+}
+
+/** Read a finished run's answer text, model and usage from the session snapshot. */
+async function readRunAnswer(
+  endpoint: BohriumHostEndpoint,
+  sessionId: string,
+  runId: string,
+  credential: Record<string, string>,
+  signal: AbortSignal,
+): Promise<{ model: string; usage?: BohriumRunResult['usage'] }> {
+  const response = await fetch(
+    `${endpoint.hostBase}/api/v1/sessions/${sessionId}/diagnostic-events`,
+    { headers: { authorization: `Bearer ${endpoint.hostToken}`, ...credential }, signal },
+  )
+  if (!response.ok) return { model: '' }
+  const body = await response.json() as Record<string, unknown>
+  const answer = answerFromEvents(body, runId)
+  return answer === undefined ? { model: '' } : { model: answer.model, ...(answer.usage === undefined ? {} : { usage: answer.usage }) }
 }
 
 /** Read `storeId` from the client's mirror database file name-free content. */

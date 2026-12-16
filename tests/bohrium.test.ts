@@ -300,7 +300,7 @@ describe('the host adapter', () => {
     const calls: any[] = []
     const bridge = {
       discover: async () => ({ hostBase: 'http://127.0.0.1:1', hostToken: 'h', gatewayBase: 'http://127.0.0.1:2', gatewayToken: 'g', storeId: 'store' }),
-      run: async (input: any) => { calls.push(input); return { text: '你好呀', model: 'dsflash-high', usage: { inputTokens: 300, outputTokens: 12, reasoningTokens: 5, cachedTokens: 100 } } },
+      run: async function* (input: any) { calls.push(input); yield { type: 'text', delta: '你好呀' }; yield { type: 'usage', usage: { inputTokens: 300, outputTokens: 12, reasoningTokens: 5, cachedTokens: 100 } }; yield { type: 'finish', model: 'dsflash-high' } },
     }
     const adapter = new BohriumHostAdapter({ session: () => session, usage, bridge })
     const chunks: any[] = []
@@ -332,7 +332,7 @@ describe('the host adapter', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
     const adapter = new BohriumHostAdapter({
       session: () => session,
-      bridge: { discover: async () => undefined, run: async () => { throw new Error('unreachable') } },
+      bridge: { discover: async () => undefined, run: async function* () { throw new Error('unreachable') } },
     })
     await expect((async () => {
       for await (const _ of adapter.stream({

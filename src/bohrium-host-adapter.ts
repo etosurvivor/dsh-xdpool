@@ -31,7 +31,7 @@ import {
 } from './bohrium-protocol.ts'
 import { readBohriumSession, type BohriumLocalSession } from './bohrium-local-session.ts'
 import { bohriumCatalog } from './bohrium-upstream.ts'
-import { discoverBohriumHost, runBohriumTurn, BohriumHostError } from './bohrium-host-bridge.ts'
+import { discoverBohriumHost, streamBohriumTurn, BohriumHostError } from './bohrium-host-bridge.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,7 +59,7 @@ export interface BohriumHostAdapterOptions {
   /** The host bridge; absent means "discover and drive the real client". */
   bridge?: {
     discover: (signal?: AbortSignal) => Promise<import('./bohrium-host-bridge.ts').BohriumHostEndpoint | undefined>
-    run: (input: import('./bohrium-host-bridge.ts').BohriumRunInput) => Promise<import('./bohrium-host-bridge.ts').BohriumRunResult>
+    run: (input: import('./bohrium-host-bridge.ts').BohriumRunInput) => AsyncIterable<import('./bohrium-host-bridge.ts').BohriumStreamEvent>
   } | undefined
 }
 
@@ -231,23 +231,49 @@ export class BohriumHostAdapter extends LlmAdapter {
       throw new LlmError(`${modelId} 只接受文本，这条请求带了图片`, 'invalid')
     }
 
-    const bridge = this.options.bridge ?? { discover: discoverBohriumHost, run: runBohriumTurn }
+    const bridge = this.options.bridge ?? { discover: discoverBohriumHost, run: streamBohriumTurn }
     const endpoint = await bridge.discover(signal)
     if (endpoint === undefined) {
       throw new LlmError('没有找到本机正在运行的玻尔·科学空间客户端，请先打开并登录。', 'auth')
     }
 
     const scratch = mkdtempSync(join(tmpdir(), 'dsh-bohrium-'))
-    let result
+    let textIndex: number | undefined
+    let reasoningIndex: number | undefined
+    let nextIndex = 0
+    let sawText = false
+    let usageTotal: TokenUsage | undefined
     try {
-      result = await bridge.run({
+      for await (const event of bridge.run({
         endpoint,
         modelOptionId: `scix/${modelId}`,
         text: flattenPrompt(options),
         executionRoot: scratch,
         signal,
         ...(options.maxTokens === undefined ? {} : { timeoutMs: Math.max(120_000, options.maxTokens * 40) }),
-      })
+      })) {
+        if (event.type === 'reasoning') {
+          if (reasoningIndex === undefined) {
+            reasoningIndex = nextIndex++
+            yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+          }
+          yield { type: 'reasoning-delta', index: reasoningIndex, text: event.delta }
+        } else if (event.type === 'text') {
+          sawText = true
+          if (textIndex === undefined) {
+            textIndex = nextIndex++
+            yield { type: 'block-start', index: textIndex, blockType: 'text' }
+          }
+          yield { type: 'text-delta', index: textIndex, text: event.delta }
+        } else if (event.type === 'usage') {
+          usageTotal = {
+            inputTokens: Math.max(0, event.usage.inputTokens - event.usage.cachedTokens),
+            outputTokens: event.usage.outputTokens,
+            cachedTokens: event.usage.cachedTokens,
+            reasoningTokens: event.usage.reasoningTokens,
+          }
+        }
+      }
     } catch (error: unknown) {
       if (signal.aborted) throw error
       const status = error instanceof BohriumHostError ? error.status : undefined
@@ -259,20 +285,17 @@ export class BohriumHostAdapter extends LlmAdapter {
       throw new LlmError(message, code, status === undefined ? undefined : { status })
     }
 
-    if (result.text === '') {
-      throw new LlmError('玻尔·科学空间没有返回任何内容', 'EMPTY_RESPONSE')
-    }
-    yield { type: 'block-start', index: 0, blockType: 'text' }
-    yield { type: 'text-delta', index: 0, text: result.text }
-    yield { type: 'block-end', index: 0, block: { type: 'text', text: result.text } }
-    if (result.usage !== undefined) {
+    if (!sawText) throw new LlmError('玻尔·科学空间没有返回任何内容', 'EMPTY_RESPONSE')
+    if (textIndex !== undefined) yield { type: 'block-end', index: textIndex, block: { type: 'text', text: '' } }
+    if (reasoningIndex !== undefined) yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: '' } }
+    if (usageTotal !== undefined) {
       yield {
         type: 'usage',
         usage: {
-          inputTokens: Math.max(0, result.usage.inputTokens - result.usage.cachedTokens),
-          outputTokens: result.usage.outputTokens,
-          ...(result.usage.cachedTokens > 0 ? { cacheReadTokens: result.usage.cachedTokens } : {}),
-          ...(result.usage.reasoningTokens > 0 ? { reasoningTokens: result.usage.reasoningTokens } : {}),
+          inputTokens: usageTotal.inputTokens,
+          outputTokens: usageTotal.outputTokens,
+          ...(usageTotal.cachedTokens > 0 ? { cacheReadTokens: usageTotal.cachedTokens } : {}),
+          ...(usageTotal.reasoningTokens > 0 ? { reasoningTokens: usageTotal.reasoningTokens } : {}),
         },
       }
     }

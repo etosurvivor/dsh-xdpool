@@ -14,6 +14,7 @@ import {
   POOL_AUTOCLAW_INTL_SESSION_PATH,
   POOL_BAIZHI_BROWSER_LOGIN_PATH,
   POOL_BAIZHI_SESSION_PATH,
+  POOL_BOHRIUM_SESSION_PATH,
   POOL_DOUBAO_SESSION_PATH,
   POOL_MAGICREW_CN_LOGIN_PATH,
   POOL_MAGICREW_CN_SESSION_PATH,
@@ -61,18 +62,12 @@ export const PASTE_ROUTES: Readonly<Record<string, string>> = Object.freeze({
   /* 超级麦吉两站：网页登录拿到的 JWT 粘进来即可 */
   'magicrew': POOL_MAGICREW_CN_SESSION_PATH,
   'magicrew-intl': POOL_MAGICREW_INTL_SESSION_PATH,
+  /* 玻尔·科学空间：粘贴在玻尔官网创建的 AccessKey */
+  'bohrium': POOL_BOHRIUM_SESSION_PATH,
 })
 
 /** 一个渠道该怎么登录。 */
-export type LoginKind = 'window' | 'paste' | 'pack' | 'local'
-
-/**
- * 登录态由外部本机客户端提供的渠道。
- *
- * 玻尔·科学空间就是这一类：插件只读取客户端已有的会话，不打开登录页，也不写
- * 客户端的数据。「登录」按钮在这里只是重新检测客户端登录态。
- */
-const LOCAL_CHANNELS: ReadonlySet<string> = new Set(['bohrium'])
+export type LoginKind = 'window' | 'paste' | 'pack'
 
 /**
  * 判断一家渠道走哪条路。
@@ -81,7 +76,6 @@ const LOCAL_CHANNELS: ReadonlySet<string> = new Set(['bohrium'])
  * 再看粘贴，剩下的都是 pack 自己带登录页的。
  */
 export function loginKindOf(channelId: string): LoginKind {
-  if (LOCAL_CHANNELS.has(channelId)) return 'local'
   if (WINDOW_LOGIN_ROUTES[channelId] !== undefined) return 'window'
   if (PASTE_ROUTES[channelId] !== undefined) return 'paste'
   return 'pack'

@@ -678,13 +678,13 @@ async function readMarvisSession(): Promise<
 }
 
 /**
- * 玻尔·科学空间的本机客户端会话。
+ * 玻尔·科学空间的账号与模型。
  *
- * 登录态属于「玻尔·科学空间」客户端：这里只 GET 插件路由，把客户端的账号和
- * 模型读出来给账号池的渠道卡片用。读不到就是没登录，不改客户端数据。
+ * 账号是配置在插件里的 AccessKey（每个 Key 一个账号），模型来自玻尔官方
+ * OpenAPI 的 DeepSeek 选项。这里只 GET 插件路由，读不到就是没配置。
  */
 async function readBohriumSession(): Promise<
-  { accounts: readonly ChannelAccount[]; models: readonly { id: string; name: string; description?: string; contextWindow?: number }[] } | undefined
+  { accounts: readonly ChannelAccount[]; models: readonly { id: string; name: string; description?: string; contextWindow?: number; inputModalities?: readonly string[] }[] } | undefined
 > {
   try {
     const response = await fetch(POOL_BOHRIUM_SESSION_PATH, { credentials: 'same-origin' })
@@ -693,7 +693,7 @@ async function readBohriumSession(): Promise<
       | {
         signedIn?: boolean
         accounts?: readonly { id?: unknown; nickname?: unknown }[]
-        models?: readonly { id?: unknown; name?: unknown; description?: unknown; contextWindow?: unknown }[]
+        models?: readonly { id?: unknown; name?: unknown; description?: unknown; contextWindow?: unknown; inputModalities?: unknown }[]
       }
       | undefined
     if (body?.signedIn !== true) return undefined
@@ -708,7 +708,7 @@ async function readBohriumSession(): Promise<
       })
     }
     const models = (Array.isArray(body.models) ? body.models : [])
-      .filter((model): model is { id: string; name: string; description?: string; contextWindow?: number } =>
+      .filter((model): model is { id: string; name: string; description?: string; contextWindow?: number; inputModalities?: readonly string[] } =>
         typeof model.id === 'string' && model.id !== '' && typeof model.name === 'string')
       .map(model => ({
         id: model.id,
@@ -716,6 +716,9 @@ async function readBohriumSession(): Promise<
         ...(typeof model.description === 'string' && model.description !== '' ? { description: model.description } : {}),
         ...(typeof model.contextWindow === 'number' && Number.isFinite(model.contextWindow)
           ? { contextWindow: model.contextWindow } : {}),
+        ...(Array.isArray(model.inputModalities)
+          ? { inputModalities: model.inputModalities.filter((value): value is string => typeof value === 'string') }
+          : {}),
       }))
     return { accounts, models }
   } catch {
@@ -1027,8 +1030,38 @@ const OWN_WALLET_ROUTES: Readonly<Record<string, string>> = {
   /* 超级麦吉两站各自的钱包路由（magicrew-routes.ts 实现） */
   'magicrew': POOL_MAGICREW_CN_WALLET_PATH,
   'magicrew-intl': POOL_MAGICREW_INTL_WALLET_PATH,
-  /* 玻尔·科学空间：光子余额来自客户端同一账号的配额接口 */
+  /* 玻尔·科学空间：每个 AccessKey 一个账号，各自一份光子余额 */
   'bohrium': POOL_BOHRIUM_WALLET_PATH,
+}
+
+/**
+ * 玻尔每个账号各自的光子余额。
+ *
+ * 它的钱包路由按账号返回，不像其它自家渠道那样只有一个总数：每个 AccessKey
+ * 是一个独立账号，卡片按 `accountId` 找余额，所以这里必须逐账号对应。
+ */
+async function readBohriumBalances(): Promise<readonly ChannelBalance[]> {
+  try {
+    const response = await fetch(POOL_BOHRIUM_WALLET_PATH, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+    if (!response.ok) return []
+    const body = await response.json() as {
+      ok?: boolean
+      accounts?: readonly { id?: unknown; total?: unknown; error?: unknown }[]
+    }
+    const rows = Array.isArray(body.accounts) ? body.accounts : []
+    const balances: ChannelBalance[] = []
+    for (const row of rows) {
+      if (typeof row.id !== 'string' || row.id === '') continue
+      if (typeof row.total === 'number' && Number.isFinite(row.total)) {
+        balances.push({ accountId: row.id, balance: { total: row.total } })
+      } else {
+        balances.push({ accountId: row.id, error: typeof row.error === 'string' && row.error !== '' ? row.error : '余额读取失败' })
+      }
+    }
+    return balances
+  } catch {
+    return []
+  }
 }
 
 /** 从一家自己的钱包路由读余额；失败返回 undefined，卡片就不印数字。 */
@@ -1187,7 +1220,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       · failed   失败，附原因
   */
   const [loginState, setLoginState] = useState<
-    { channelId: string; phase: 'working' | 'paste' | 'failed'; message?: string } | undefined
+    { channelId: string; phase: 'working' | 'paste' | 'failed'; message?: string; paste?: string } | undefined
   >(undefined)
   /** 页面卸载或换渠道时让在跑的轮询停下来。 */
   const loginAbort = useRef<{ cancelled: boolean } | undefined>(undefined)
@@ -1989,6 +2022,16 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         和 doubao 同一个理由：`credits.balances` 是给二十二家通用厂商的，
         对这些渠道只答 "unsupported"，卡片因此只有账号、没有金额。
       */
+      if (provider === 'bohrium') {
+        const rows = await readBohriumBalances()
+        if (mountedRef.current) {
+          setEntries(previous => previous.map(entry =>
+            entry.channel.id === provider
+              ? { ...entry, balancePending: false, balanceError: undefined, balances: rows }
+              : entry))
+        }
+        return
+      }
       if (OWN_WALLET_ROUTES[provider] !== undefined) {
         const total = await fetchOwnWallet(provider)
         if (mountedRef.current) {
@@ -2171,6 +2214,42 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   }
 
   /**
+   * 提交一段粘贴的凭据。
+   *
+   * 只有走 `PASTE_ROUTES` 的渠道能到这里：每个渠道的凭据格式不同，路由负责解析
+   * 并验证。成功后刷新账号与余额，失败把原因留在状态条里。
+   */
+  const submitPasted = async (channelId: string): Promise<void> => {
+    const route = PASTE_ROUTES[channelId]
+    const value = (loginState?.paste ?? '').trim()
+    if (route === undefined || value === '') return
+    setLoginState({ channelId, phase: 'working', message: '正在验证凭据…' })
+    try {
+      const response = await fetch(route, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ credential: value }),
+      })
+      const body = await response.json().catch(() => undefined) as { ok?: boolean; error?: string; reason?: string } | undefined
+      if (!mountedRef.current) return
+      if (body?.ok === false || !response.ok) {
+        setLoginState({ channelId, phase: 'failed', message: body?.error ?? body?.reason ?? '凭据没被接受' })
+        return
+      }
+      setLoginState(undefined)
+      invalidatePoolSnapshot()
+      await load()
+      await refreshBalances(channelId, true)
+      setNotice('已接入')
+    } catch (cause: unknown) {
+      if (mountedRef.current) {
+        setLoginState({ channelId, phase: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+      }
+    }
+  }
+
+  /**
    * 就地发起登录 —— 不再把读者扔到登录通道。
    *
    * 三条路，判据在 `login-routes.ts`：
@@ -2186,7 +2265,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
 
     const kind = loginKindOf(channelId)
     if (kind === 'paste') {
-      setLoginState({ channelId, phase: 'paste' })
+      setLoginState({ channelId, phase: 'paste', paste: '' })
       return
     }
 
@@ -2358,6 +2437,29 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         }
         await refreshBalances(provider, true, true)
         if (mountedRef.current) setNotice('已刷新 token 用量')
+        return
+      }
+      /*
+        玻尔的账号在插件自己的存储里：一个 AccessKey 一个账号。删除走 session
+        路由的 DELETE（带 accountId，只删这一个），刷新就是重读光子余额。
+      */
+      if (provider === 'bohrium') {
+        if (action === 'delete') {
+          const response = await fetch(POOL_BOHRIUM_SESSION_PATH, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          })
+          if (!mountedRef.current) return
+          if (!response.ok) { setNotice('没能删除这个玻尔账号'); return }
+          invalidatePoolSnapshot()
+          await load()
+          setNotice('已删除这个玻尔账号')
+          return
+        }
+        await refreshBalances(provider, true, true)
+        if (mountedRef.current) setNotice('已刷新光子余额')
         return
       }
       const entry = entries.find(item => item.channel.id === provider)
@@ -2684,27 +2786,54 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         */}
         {loginState !== undefined && loginState.channelId === channel.id && (
           loginState.phase === 'paste' ? (
-            <div className="banner">
-              <span className="banner-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                  <rect x="8" y="3" width="12" height="14" rx="2" />
-                  <path d="M16 17v2a2 2 0 01-2 2H6a2 2 0 01-2-2V9a2 2 0 012-2h2" />
-                </svg>
-              </span>
-              <span className="banner-body">
-                <span className="banner-t">这个渠道要粘贴凭据</span>
-                <span className="banner-d">
-                  它的登录要过验证码或桌面流程，这里接不住。去「登录通道」里点这一家的登录即可。
+            <>
+              <div className="banner">
+                <span className="banner-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                    <rect x="8" y="3" width="12" height="14" rx="2" />
+                    <path d="M16 17v2a2 2 0 01-2 2H6a2 2 0 01-2-2V9a2 2 0 012-2h2" />
+                  </svg>
                 </span>
-              </span>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => { setLoginState(undefined); onAddAccount?.() }}
-              >
-                去登录通道
-              </button>
-            </div>
+                <span className="banner-body">
+                  <span className="banner-t">粘贴凭据</span>
+                  <span className="banner-d">
+                    {channel.id === 'bohrium'
+                      ? '在玻尔官网「账号设置」里创建一个 AccessKey，粘贴到这里即可；支持配置多个 Key，每个 Key 一个账号。'
+                      : '它的登录要过验证码或桌面流程，这里接不住。去「登录通道」里点这一家的登录即可。'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => { setLoginState(undefined); onAddAccount?.() }}
+                >
+                  去登录通道
+                </button>
+              </div>
+              <input
+                className="search"
+                type="password"
+                style={{ width: '100%' }}
+                placeholder={channel.id === 'bohrium' ? '粘贴 AccessKey（32 位十六进制）' : '粘贴凭据'}
+                aria-label="粘贴凭据"
+                value={loginState.paste ?? ''}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  setLoginState(prev => prev === undefined ? prev : { ...prev, paste: value })
+                }}
+              />
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={(loginState.paste ?? '').trim() === ''}
+                  onClick={() => { void submitPasted(channel.id) }}
+                >
+                  提交
+                </button>
+                <button type="button" className="btn" onClick={() => { setLoginState(undefined) }}>取消</button>
+              </div>
+            </>
           ) : (
             <div className="banner">
               <span className="banner-icon">

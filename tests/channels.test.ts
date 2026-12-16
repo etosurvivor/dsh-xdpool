@@ -71,11 +71,11 @@ describe('login channel roster', () => {
      *   apikey  — Qiniu, which has no sign-in at all: a console key IS the account.
      */
     /**
-     * `local` is Bohrium: its sign-in lives in the desktop client, and the card
-     * only re-reads that session instead of opening any login page.
+     * Bohrium now takes an AccessKey like the other apikey channels: the key is
+     * the whole credential, and no desktop client needs to be running.
      */
     expect([...new Set(REGISTERED_CHANNELS.map((channel) => channel.login))].sort())
-      .toEqual(['apikey', 'browser', 'local', 'oauth', 'paste'])
+      .toEqual(['apikey', 'browser', 'oauth', 'paste'])
   })
   it('states the free allowance in Chinese on every card', () => {
     for (const channel of REGISTERED_CHANNELS) {

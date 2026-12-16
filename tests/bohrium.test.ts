@@ -1,80 +1,57 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import {
-  BOHRIUM_CHAT_PATH,
-  BOHRIUM_MODELS_PATH,
   BOHRIUM_PROVIDER_ID,
   BOHRIUM_PROVIDER_NAME,
-  normalizeBohriumModels,
+  type BohriumCredential,
 } from '../src/bohrium-protocol.ts'
-import { readBohriumSession } from '../src/bohrium-local-session.ts'
-import { bohriumCatalog, bohriumChatStream, bohriumWallet } from '../src/bohrium-upstream.ts'
+import {
+  bohriumAgentOptions,
+  bohriumModelSlug,
+  bohriumOpenApiCatalog,
+  bohriumOpenApiWallet,
+  streamBohriumOpenApi,
+  type BohriumAgentOption,
+} from '../src/bohrium-openapi.ts'
 import { BohriumHostAdapter } from '../src/bohrium-host-adapter.ts'
-import { UsageRecorder, parseUsage } from '../src/stats.ts'
+import {
+  isBohriumAccessKey,
+  readBohriumCredentials,
+  saveBohriumCredential,
+  removeBohriumCredential,
+  bohriumAccountId,
+} from '../src/bohrium-store.ts'
+import { UsageRecorder } from '../src/stats.ts'
 import { loginKindOf, canStartLoginInPlace } from '../src/client/login-routes.ts'
 
-/** Build a WKWebView-shaped `ItemTable` database at `dir`. */
-function writeLocalStorage(dir: string, rows: Record<string, string | Buffer>): string {
-  mkdirSync(dir, { recursive: true })
-  const file = join(dir, 'localstorage.sqlite3')
-  const database = new DatabaseSync(file)
-  database.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB NOT NULL ON CONFLICT FAIL)')
-  const insert = database.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)')
-  for (const [key, value] of Object.entries(rows)) {
-    insert.run(key, typeof value === 'string' ? Buffer.from(value, 'utf16le') : value)
-  }
-  database.close()
-  return file
+/** One agent-options answer close to what the live OpenAPI returns. */
+const OPTIONS = {
+  entity: {
+    id: 'crayfish',
+    modelSelectionOptions: [
+      { optionId: '1', displayName: 'dsv4pro', description: 'deepseek-V4-pro' },
+      { optionId: '2', displayName: 'dsv4flash', description: 'deepseek-V4-flash' },
+    ],
+  },
 }
 
-/** A JWT-shaped token whose payload carries the vendor's identity claims. */
-function fakeToken(claims: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
-  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url')
-  return `${header}.${payload}.signature`
-}
-
-const liveToken = fakeToken({
-  exp: Math.floor(Date.now() / 1000) + 86_400,
-  identity: { userId: 4816950, orgId: 4808520, env: 'prod', userType: 'bohrVersion' },
-})
-const expiredToken = fakeToken({
-  exp: Math.floor(Date.now() / 1000) - 60,
-  identity: { userId: 4816950, orgId: 4808520 },
-})
-
-/** One model row close to what the live gateway answers. */
-const SAMPLE_MODELS = {
-  object: 'list',
-  data: [
-    { id: 'standard', api: 'chat_completions', name: '标准', hidden: false, context_window: 1_000_000,
-      max_output_tokens: 384_000, input: ['text'], reasoning_efforts: ['low', 'medium', 'high'],
-      presentation: { visible: false, sortOrder: 0 } },
-    { id: 'vision', api: 'chat_completions', hidden: true, name: '读图', context_window: 1_050_000,
-      max_output_tokens: 128_000, input: ['text', 'image'], reasoning_efforts: ['low', 'high'],
-      presentation: { visible: false } },
-    { id: 'dsflash-high', api: 'chat_completions', hidden: false, name: 'DeepSeek V4.1 Flash 1214',
-      context_window: 1_000_000, max_output_tokens: 384_000, input: ['text'],
-      reasoning_effort: 'high', reasoning_efforts: ['low', 'high', 'max'],
-      presentation: { visible: true, name: 'DeepSeek V4.1 Flash 1214', badge: '上新 · 限时折扣',
-        description: '快速处理日常问答', sortOrder: 10, usageMultiplier: 0.11 } },
-    { id: 'kimi-k3', api: 'chat_completions', hidden: false, name: 'Kimi K3', context_window: 1_050_000,
-      max_output_tokens: 128_000, input: ['text', 'image'], reasoning_effort: 'high',
-      reasoning_efforts: ['low', 'high', 'max'],
-      presentation: { visible: true, sortOrder: 30, usageMultiplier: 2 } },
-    { id: 'app-audit-dsflash-high', api: 'chat_completions', hidden: true, name: 'audit',
-      context_window: 1_000_000, input: ['text'], reasoning_efforts: ['low', 'high'],
-      presentation: { visible: false } },
-    { id: 'response-only', api: 'responses', hidden: false, name: 'Responses only',
-      context_window: 128_000, input: ['text'], reasoning_efforts: [],
-      presentation: { visible: true } },
+const CONTEXT_MODELS = {
+  models: [
+    { id: 'custom/deepseek-v4-pro', contextWindow: 1_000_000 },
+    { id: 'custom/deepseek-v4-flash', contextWindow: 1_000_000 },
   ],
 }
 
-/** A body whose chunks can be fed one by one into a `Response`. */
+const SHRIMP_MODELS = {
+  models: [
+    { id: 'custom/deepseek-v4-pro', imageInput: { supported: false } },
+    { id: 'custom/deepseek-v4-flash', imageInput: { supported: true } },
+  ],
+}
+
+/** A response body fed frame by frame. */
 function sseResponse(frames: readonly string[]): Response {
   const encoder = new TextEncoder()
   const body = new ReadableStream<Uint8Array>({
@@ -86,227 +63,249 @@ function sseResponse(frames: readonly string[]): Response {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
 }
 
-const CHAT_FRAMES = [
-  ': heartbeat\n\n',
-  'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{"content":null,"reasoning_content":"先想"},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{"content":"你","reasoning_content":null},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{"content":"好","reasoning_content":null},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
-  'data: {"choices":[],"usage":{"prompt_tokens":308,"completion_tokens":25,"total_tokens":333,"prompt_tokens_details":{"cached_tokens":100},"completion_tokens_details":{"reasoning_tokens":11}}}\n\n',
-  'data: [DONE]\n\n',
-]
+/** Route the vendor's reads and the chat run to canned answers. */
+function stubOpenApi(options: { frames?: readonly string[] } = {}): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: unknown) => {
+    const url = String(input)
+    if (url.includes('/chat/entities/agent/')) return Response.json(OPTIONS)
+    if (url.includes('/shrimp/context/models')) return Response.json(CONTEXT_MODELS)
+    if (url.endsWith('/shrimp/models')) return Response.json(SHRIMP_MODELS)
+    if (url.endsWith('/coding-plan/overview')) {
+      return Response.json({ code: 0, data: { balances: { photon: 13_875 } } })
+    }
+    if (url.endsWith('/shrimp/auth/me')) {
+      return Response.json({ id: '4816950', username: 'a7y62k1v', displayName: 'bohr03c628' })
+    }
+    if (url.endsWith('/shrimp/chat')) return Response.json({ workflowId: 'wf-1', sessionId: 's-1' })
+    if (url.includes('/shrimp/chat/stream')) {
+      return sseResponse(options.frames ?? [
+        'event: text-delta\ndata: {"delta":"你"}\n\n',
+        'event: reasoning-delta\ndata: {"delta":"先想"}\n\n',
+        'event: span-end\ndata: {"inputTokens":308,"outputTokens":25,"cacheReadTokens":100}\n\n',
+        'event: done\ndata: {"textAnswer":{"text":"你好"}}\n\n',
+      ])
+    }
+    return Response.json({})
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
 
-const TOOL_FRAMES = [
-  ': heartbeat\n\n',
-  'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_time","arguments":"{\\"city\\""}}]},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\\"杭州\\"}"}}]},"finish_reason":null}]}\n\n',
-  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n',
-  'data: [DONE]\n\n',
-]
+const KEY = 'e05502bf846d40e3bbdee95bd0dc40f9'
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  delete process.env['DSH_HOME']
 })
 
-describe('the model catalogue normaliser', () => {
-  const models = normalizeBohriumModels(SAMPLE_MODELS)
-
-  it('keeps only the visible chat models the client offers', () => {
-    expect(models.map(model => model.id)).toEqual(['dsflash-high', 'kimi-k3'])
-  })
-
-  it('carries the window, output ceiling, modalities and effort ladder', () => {
-    const flash = models[0]
-    expect(flash).toMatchObject({
-      id: 'dsflash-high',
-      name: 'DeepSeek V4.1 Flash 1214',
-      contextWindow: 1_000_000,
-      maxOutputTokens: 384_000,
-      input: ['text'],
-      efforts: ['low', 'high', 'max'],
-      defaultEffort: 'high',
-      multiplier: 0.11,
-    })
-    expect(flash?.description).toContain('上新 · 限时折扣')
-    expect(models[1]?.input).toEqual(['text', 'image'])
-  })
-
-  it('ignores hidden, invisible and non-chat rows', () => {
-    expect(models.some(model => model.id === 'standard')).toBe(false)
-    expect(models.some(model => model.id === 'vision')).toBe(false)
-    expect(models.some(model => model.id === 'app-audit-dsflash-high')).toBe(false)
-    expect(models.some(model => model.id === 'response-only')).toBe(false)
-  })
-})
-
-describe('reading the local desktop client session', () => {
-  it('returns the token, identity and expiry from scix-auth:prod', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bohrium-local-'))
+describe('the AccessKey store', () => {
+  it('keeps a list of keys, one account each, and never exposes the key', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'bohrium-store-'))
+    process.env['DSH_HOME'] = home
     try {
-      const file = writeLocalStorage(dir, {
-        'scix-auth:prod': JSON.stringify({ state: { token: liveToken, userId: '4816950', isLoggedIn: true }, version: 0 }),
-        'scix-auth-token:prod': liveToken,
-      })
-      const session = readBohriumSession({ file })
-      expect(session?.token).toBe(liveToken)
-      expect(session?.userId).toBe('4816950')
-      expect(session?.orgId).toBe('4808520')
-      expect(session?.expiresAt).toBeGreaterThan(Date.now())
+      expect(await readBohriumCredentials()).toEqual([])
+      await saveBohriumCredential({ accessKey: KEY, nickname: 'bohr03c628', userId: '4816950' })
+      await saveBohriumCredential({ accessKey: 'a'.repeat(32), nickname: 'second' })
+      const all = await readBohriumCredentials()
+      expect(all.map(entry => entry.nickname)).toEqual(['bohr03c628', 'second'])
+      // The row id is a short digest, not the key itself.
+      expect(bohriumAccountId(KEY)).toBe('bohrium:e05502')
+      expect(bohriumAccountId(KEY)).not.toContain(KEY)
+      await removeBohriumCredential(KEY)
+      expect((await readBohriumCredentials()).map(entry => entry.nickname)).toEqual(['second'])
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
     }
   })
 
-  it('falls back to the raw token key when the auth document is missing', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bohrium-local-'))
-    try {
-      const file = writeLocalStorage(dir, { 'scix-auth-token:prod': liveToken })
-      expect(readBohriumSession({ file })?.token).toBe(liveToken)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('reports no session when the client signed out or the token expired', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bohrium-local-'))
-    try {
-      const signedOut = writeLocalStorage(join(dir, 'out'), {
-        'scix-auth:prod': JSON.stringify({ state: { token: liveToken, userId: '4816950', isLoggedIn: false }, version: 0 }),
-      })
-      expect(readBohriumSession({ file: signedOut })).toBeUndefined()
-      const expired = writeLocalStorage(join(dir, 'expired'), {
-        'scix-auth:prod': JSON.stringify({ state: { token: expiredToken, userId: '4816950', isLoggedIn: true }, version: 0 }),
-      })
-      expect(readBohriumSession({ file: expired })).toBeUndefined()
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('finds the database under a WKWebView tree and never writes to it', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bohrium-local-'))
-    try {
-      const nested = join(dir, 'WebsiteData', 'Default', 'hash-a', 'hash-a', 'LocalStorage')
-      mkdirSync(nested, { recursive: true })
-      const file = join(nested, 'localstorage.sqlite3')
-      writeLocalStorage(nested, {
-        'scix-auth:prod': JSON.stringify({ state: { token: liveToken, userId: '4816950', isLoggedIn: true }, version: 0 }),
-      })
-      const before = readFileSync(file)
-      expect(readBohriumSession({ file })?.token).toBe(liveToken)
-      expect(readFileSync(file).equals(before)).toBe(true)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+  it('accepts only a 32-character lowercase hex key', () => {
+    expect(isBohriumAccessKey(KEY)).toBe(true)
+    expect(isBohriumAccessKey('  ' + KEY + '  ')).toBe(true)
+    expect(isBohriumAccessKey('not-a-key')).toBe(false)
+    expect(isBohriumAccessKey('E05502BF846D40E3BBDEE95BD0DC40F9')).toBe(false)
+    expect(isBohriumAccessKey('')).toBe(false)
   })
 })
 
-describe('the upstream client', () => {
-  it('lists the models with the bearer from the client session', async () => {
-    const fetchMock = vi.fn(async () => Response.json(SAMPLE_MODELS))
-    vi.stubGlobal('fetch', fetchMock)
-    const catalog = await bohriumCatalog(liveToken)
-    expect(catalog.models.map(model => model.id)).toEqual(['dsflash-high', 'kimi-k3'])
+describe('the official OpenAPI client', () => {
+  it('reads the agent options that name the DeepSeek models', async () => {
+    stubOpenApi()
+    const options = await bohriumAgentOptions(KEY, 'crayfish', new AbortController().signal)
+    expect(options.map(option => [option.optionId, option.description])).toEqual([
+      ['1', 'deepseek-V4-pro'],
+      ['2', 'deepseek-V4-flash'],
+    ])
+  })
+
+  it('slugs an option into the picker id the chat body does not use', () => {
+    const option: BohriumAgentOption = { optionId: '2', displayName: 'dsv4flash', description: 'deepseek-V4-flash' }
+    expect(bohriumModelSlug(option)).toBe('deepseek-v4-flash')
+  })
+
+  it('carries the vendor context window and image support, never a guess', async () => {
+    stubOpenApi()
+    const catalog = await bohriumOpenApiCatalog(KEY, new AbortController().signal)
     expect(catalog.error).toBeUndefined()
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toContain(BOHRIUM_MODELS_PATH)
-    expect((init.headers as Record<string, string>)['Authorization']).toBe(`Bearer ${liveToken}`)
+    expect(catalog.models).toHaveLength(2)
+    const flash = catalog.models.find(model => model.id === 'deepseek-v4-flash')
+    expect(flash).toMatchObject({
+      name: 'deepseek-V4-flash',
+      contextWindow: 1_000_000,
+      input: ['text', 'image'],
+      optionId: '2',
+    })
+    const pro = catalog.models.find(model => model.id === 'deepseek-v4-pro')
+    expect(pro).toMatchObject({ contextWindow: 1_000_000, input: ['text'], optionId: '1' })
   })
 
-  it('turns a 401 into an error with the status', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 401, error: { message: 'unauthenticated' } }), { status: 401 })))
-    const catalog = await bohriumCatalog(liveToken)
+  it('reports the photon balance from the overview', async () => {
+    stubOpenApi()
+    const wallet = await bohriumOpenApiWallet(KEY, new AbortController().signal)
+    expect(wallet).toEqual({ total: 13_875 })
+  })
+
+  it('turns a rejected key into an error with the status', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'AccessKey is required' }), { status: 401 })))
+    const catalog = await bohriumOpenApiCatalog(KEY, new AbortController().signal)
     expect(catalog.models).toEqual([])
     expect(catalog.status).toBe(401)
   })
 
-  it('streams text, reasoning, usage and finish from OpenAI-shaped SSE', async () => {
-    const fetchMock = vi.fn(async () => sseResponse(CHAT_FRAMES))
-    vi.stubGlobal('fetch', fetchMock)
+  it('streams text, reasoning, usage and finish through the run stream', async () => {
+    const fetchMock = stubOpenApi()
     const events = []
-    for await (const event of bohriumChatStream({
-      token: liveToken, model: 'dsflash-high', messages: [{ role: 'user', content: '你好' }],
+    for await (const event of streamBohriumOpenApi({
+      accessKey: KEY,
+      modelOptionId: '2',
+      text: '你好',
       signal: new AbortController().signal,
     })) events.push(event)
-    expect(events.filter(event => event.type === 'text')).toEqual([
-      { type: 'text', text: '你' }, { type: 'text', text: '好' },
-    ])
-    expect(events.filter(event => event.type === 'reasoning')).toEqual([{ type: 'reasoning', text: '先想' }])
+    expect(events.filter(event => event.type === 'text')).toEqual([{ type: 'text', delta: '你' }])
+    expect(events.filter(event => event.type === 'reasoning')).toEqual([{ type: 'reasoning', delta: '先想' }])
     expect(events.find(event => event.type === 'usage')).toEqual({
-      type: 'usage', usage: { input: 308, output: 25, cached: 100, reasoning: 11, total: 333 },
+      type: 'usage', usage: { inputTokens: 308, outputTokens: 25, cachedTokens: 100 },
     })
-    expect(events.at(-1)).toEqual({ type: 'finish', reason: 'stop' })
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toContain(BOHRIUM_CHAT_PATH)
-    expect(JSON.parse(init.body as string)).toMatchObject({ model: 'dsflash-high', stream: true })
+    expect(events.at(-1)).toEqual({ type: 'finish', text: '你好' })
+    const chatCall = fetchMock.mock.calls.find(call => String(call[0]).endsWith('/shrimp/chat'))
+    expect(chatCall).toBeDefined()
+    const body = JSON.parse((chatCall as unknown as [string, RequestInit])[1].body as string)
+    expect(body).toMatchObject({
+      modelSelectionOptionId: '2',
+      sessionId: 'new',
+      target: { agentId: 'crayfish', kind: 'agent' },
+    })
+    expect(body['fileAttachments']).toBeUndefined()
   })
 
-  it('collects tool-call fragments and the tool finish reason', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(TOOL_FRAMES)))
-    const events = []
-    for await (const event of bohriumChatStream({
-      token: liveToken, model: 'dsflash-high', messages: [], signal: new AbortController().signal,
-    })) events.push(event)
-    expect(events.filter(event => event.type === 'tool-call')).toEqual([
-      { type: 'tool-call', index: 0, id: 'call_abc', name: 'get_time', argumentsDelta: '{"city"' },
-      { type: 'tool-call', index: 0, argumentsDelta: ':"杭州"}' },
-    ])
-    expect(events.at(-1)).toEqual({ type: 'finish', reason: 'tool_calls' })
-  })
-
-  it('reads photon quota and membership into one wallet', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('/benefits/quota/info')) {
-        return Response.json({ code: 0, data: { total: 13999, quotaTotal: 4000, quotaAvailable: 3999, extraTotal: 10000, userType: 'bohrVersion' } })
+  it('follows a lobster stream descriptor when the run answers with one', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.endsWith('/shrimp/chat')) return Response.json({ workflowId: 'wf-2' })
+      if (url.includes('/shrimp/chat/stream')) {
+        return Response.json({ streamUrl: 'https://lobster.example/events', streamCapability: 'cap' })
       }
-      return Response.json({ code: 0, data: { level: 'Plus', expireDate: '2027-01-16', photonNumber: 4000, isFree: true } })
+      if (url.startsWith('https://lobster.example')) {
+        return sseResponse([
+          'event: text-delta\ndata: {"delta":"红色"}\n\n',
+          'event: done\ndata: {}\n\n',
+        ])
+      }
+      return Response.json({})
     })
     vi.stubGlobal('fetch', fetchMock)
-    const wallet = await bohriumWallet(liveToken)
-    expect(wallet).toMatchObject({ total: 13999, quotaTotal: 4000, quotaAvailable: 3999, extraTotal: 10000, photonNumber: 4000, level: 'Plus' })
+    const events = []
+    for await (const event of streamBohriumOpenApi({
+      accessKey: KEY, modelOptionId: '1', text: '看图', signal: new AbortController().signal,
+    })) events.push(event)
+    expect(events.filter(event => event.type === 'text')).toEqual([{ type: 'text', delta: '红色' }])
+    const lobsterCall = fetchMock.mock.calls.find(call => String(call[0]).startsWith('https://lobster.example'))
+    expect((lobsterCall as unknown as [string, RequestInit])[1].headers).toMatchObject({ Authorization: 'Bearer cap' })
+  })
+
+  it('uploads an image into the session workspace and names it in the chat body', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.endsWith('/sandbox-upload/token')) {
+        return Response.json({
+          token: 'upload-token',
+          host: 'https://storage.example',
+          uploadPrefix: 'bucket/session/upload/',
+        })
+      }
+      if (url.startsWith('https://storage.example/api/upload/binary')) {
+        return Response.json({ code: 0, data: {} })
+      }
+      if (url.endsWith('/shrimp/chat')) return Response.json({ workflowId: 'wf-3' })
+      if (url.includes('/shrimp/chat/stream')) {
+        return sseResponse([
+          'event: text-delta\ndata: {"delta":"红色"}\n\n',
+          'event: done\ndata: {}\n\n',
+        ])
+      }
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const events = []
+    for await (const event of streamBohriumOpenApi({
+      accessKey: KEY,
+      modelOptionId: '2',
+      text: '看图',
+      signal: new AbortController().signal,
+      images: [{ filename: 'red.png', data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' }],
+    })) events.push(event)
+    const chatCall = fetchMock.mock.calls.find(call => String(call[0]).endsWith('/shrimp/chat'))
+    const body = JSON.parse((chatCall as unknown as [string, RequestInit])[1].body as string)
+    expect(body['fileAttachments']).toEqual([{
+      filename: 'red.png', id: 'sandbox:upload/red.png', kind: 'sandbox', path: 'upload/red.png',
+    }])
+    expect(body['artifactIds']).toEqual(['sandbox:upload/red.png'])
+    expect(body['sessionId']).not.toBe('new')
+    const uploadCall = fetchMock.mock.calls.find(call => String(call[0]).startsWith('https://storage.example'))
+    expect((uploadCall as unknown as [string, RequestInit])[1].headers).toMatchObject({
+      Authorization: 'Bearer upload-token',
+    })
+    expect(String((uploadCall as unknown as [string, RequestInit])[1].headers)).not.toContain('X-Storage-Param: undefined')
   })
 })
 
 describe('the host adapter', () => {
-  const session = { token: liveToken, userId: '4816950', orgId: '4808520' }
+  const credential: BohriumCredential = { accessKey: KEY, nickname: 'bohr03c628', userId: '4816950' }
 
-  it('lists nothing without a client session', async () => {
-    const adapter = new BohriumHostAdapter({ session: () => undefined })
+  it('lists nothing without a key', async () => {
+    const adapter = new BohriumHostAdapter({ credential: async () => undefined })
     expect(await adapter.listModels(BOHRIUM_PROVIDER_ID)).toEqual([])
     expect(adapter.providerInfo(BOHRIUM_PROVIDER_ID)).toEqual({ id: BOHRIUM_PROVIDER_ID, name: BOHRIUM_PROVIDER_NAME })
   })
 
-  it('describes visible models with efforts, windows and the display multiplier', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
-    const adapter = new BohriumHostAdapter({ session: () => session })
+  it('describes the DeepSeek models with the vendor window and image support', async () => {
+    stubOpenApi()
+    const adapter = new BohriumHostAdapter({ credential: async () => credential })
     const models = await adapter.listModels(BOHRIUM_PROVIDER_ID)
-    expect(models.map(model => model.id)).toEqual(['dsflash-high', 'kimi-k3'])
-    expect(models[0]).toMatchObject({
-      provider: BOHRIUM_PROVIDER_ID,
-      name: 'DeepSeek V4.1 Flash 1214 · x0.11',
-      inputModalities: ['text'],
-    })
-    const resolved = await adapter.resolveModel(BOHRIUM_PROVIDER_ID, 'dsflash-high')
+    expect(models.map(model => model.id)).toEqual(['deepseek-v4-pro', 'deepseek-v4-flash'])
+    const flash = models.find(model => model.id === 'deepseek-v4-flash')
+    expect(flash).toMatchObject({ name: 'deepseek-V4-flash', inputModalities: ['text', 'image'] })
+    const resolved = await adapter.resolveModel(BOHRIUM_PROVIDER_ID, 'deepseek-v4-flash')
     expect(resolved.context?.contextWindow).toBe(1_000_000)
-    expect(resolved.defaultMaxTokens).toBe(384_000)
-    expect(resolved.reasoning?.efforts.map(effort => effort.id)).toEqual(['low', 'high', 'max'])
-    expect(resolved.reasoning?.defaultEffort).toBe('high')
   })
 
-  it('streams a real reply from the host bridge and files usage under bohrium', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
+  it('streams a reply through the OpenAPI and files usage under bohrium', async () => {
+    stubOpenApi()
     const usage = new UsageRecorder()
-    const calls: any[] = []
-    const bridge = {
-      discover: async () => ({ hostBase: 'http://127.0.0.1:1', hostToken: 'h', gatewayBase: 'http://127.0.0.1:2', gatewayToken: 'g', storeId: 'store' }),
-      run: async function* (input: any) { calls.push(input); yield { type: 'text', delta: '你好呀' }; yield { type: 'usage', usage: { inputTokens: 300, outputTokens: 12, reasoningTokens: 5, cachedTokens: 100 } }; yield { type: 'finish', model: 'dsflash-high' } },
-    }
-    const adapter = new BohriumHostAdapter({ session: () => session, usage, bridge })
-    const chunks: any[] = []
+    const calls: unknown[] = []
+    const adapter = new BohriumHostAdapter({
+      credential: async () => credential,
+      usage,
+      stream: async function* (input) {
+        calls.push(input)
+        yield { type: 'text', delta: '你好呀' }
+        yield { type: 'usage', usage: { inputTokens: 300, outputTokens: 12, cachedTokens: 100 } }
+        yield { type: 'finish', text: '你好呀' }
+      },
+    })
+    const chunks = []
     for await (const chunk of adapter.stream({
       provider: BOHRIUM_PROVIDER_ID,
-      model: 'dsflash-high',
+      model: 'deepseek-v4-flash',
       messages: [
         { role: 'system', content: [{ type: 'text', text: '你是一个助手' }] },
         { role: 'user', content: [{ type: 'text', text: '你好' }] },
@@ -318,53 +317,81 @@ describe('the host adapter', () => {
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
     const usageChunk = chunks.find(chunk => chunk.type === 'usage')
     expect(usageChunk?.type === 'usage' && usageChunk.usage).toMatchObject({
-      inputTokens: 200, outputTokens: 12, cacheReadTokens: 100, reasoningTokens: 5,
+      inputTokens: 200, outputTokens: 12, cacheReadTokens: 100,
     })
-    expect(calls[0].modelOptionId).toBe('scix/dsflash-high')
-    expect(calls[0].text).toContain('[系统指令]')
-    expect(calls[0].text).toContain('[用户]')
+    const call = calls[0] as { modelOptionId: string; text: string; accessKey: string }
+    expect(call.modelOptionId).toBe('2')
+    expect(call.accessKey).toBe(KEY)
+    expect(call.text).toContain('[系统指令]')
+    expect(call.text).toContain('[用户]')
     const recorded = usage.summary().entries
     expect(recorded).toHaveLength(1)
-    expect(recorded[0]).toMatchObject({ channel: 'bohrium', model: 'dsflash-high', account: '4816950', ok: true })
+    expect(recorded[0]).toMatchObject({ channel: 'bohrium', model: 'deepseek-v4-flash', account: '4816950', ok: true })
   })
 
-  it('reports auth when the desktop client is not running', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
+  it('refuses an image on a text-only model', async () => {
+    stubOpenApi()
     const adapter = new BohriumHostAdapter({
-      session: () => session,
-      bridge: { discover: async () => undefined, run: async function* () { throw new Error('unreachable') } },
+      credential: async () => credential,
+      stream: async function* () { yield { type: 'finish', text: '' } },
     })
-    await expect((async () => {
-      for await (const _ of adapter.stream({
-        provider: BOHRIUM_PROVIDER_ID,
-        model: 'dsflash-high',
-        messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
-      } as never)) { /* drain */ }
-    })()).rejects.toThrow(/没有找到本机正在运行的玻尔/)
-  })
-
-  it('refuses without a token instead of sending an anonymous request', async () => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    const adapter = new BohriumHostAdapter({ session: () => undefined })
+    await adapter.listModels(BOHRIUM_PROVIDER_ID)
     const iterate = async () => {
       for await (const _chunk of adapter.stream({
-        provider: BOHRIUM_PROVIDER_ID, model: 'dsflash-high', messages: [],
+        provider: BOHRIUM_PROVIDER_ID,
+        model: 'deepseek-v4-pro',
+        messages: [{
+          role: 'user',
+          content: [{ type: 'text', text: '看图' }, { type: 'image', attachment: { attachmentId: 'a1' } }],
+        }],
+      } as never)) { /* drain */ }
+    }
+    await expect(iterate()).rejects.toThrow(/只接受文本/)
+  })
+
+  it('passes image bytes to the run stream when the model accepts them', async () => {
+    stubOpenApi()
+    const calls: { images?: readonly unknown[] }[] = []
+    const adapter = new BohriumHostAdapter({
+      credential: async () => credential,
+      attachments: () => ({
+        readImage: async () => ({ data: new Uint8Array([1, 2, 3]), ref: { mediaType: 'image/png', name: 'red.png' } }),
+      }),
+      stream: async function* (input) {
+        calls.push(input)
+        yield { type: 'text', delta: '红色' }
+        yield { type: 'finish', text: '红色' }
+      },
+    })
+    await adapter.listModels(BOHRIUM_PROVIDER_ID)
+    for await (const _chunk of adapter.stream({
+      provider: BOHRIUM_PROVIDER_ID,
+      model: 'deepseek-v4-flash',
+      messages: [{
+        role: 'user',
+        content: [{ type: 'text', text: '看图' }, { type: 'image', attachment: { attachmentId: 'a1' } }],
+      }],
+    } as never)) { /* drain */ }
+    expect(calls[0]?.images).toEqual([{ filename: 'red.png', data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' }])
+  })
+
+  it('refuses without a key instead of sending an anonymous request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const adapter = new BohriumHostAdapter({ credential: async () => undefined })
+    const iterate = async () => {
+      for await (const _chunk of adapter.stream({
+        provider: BOHRIUM_PROVIDER_ID, model: 'deepseek-v4-flash', messages: [],
       } as never)) { /* nothing */ }
     }
-    await expect(iterate()).rejects.toThrow(/登录/)
+    await expect(iterate()).rejects.toThrow(/AccessKey/)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
 describe('the login channel wiring', () => {
-  it('treats Bohrium as a local-session channel, never a pack login page', () => {
-    expect(loginKindOf('bohrium')).toBe('local')
+  it('treats Bohrium as a paste channel, not a desktop-client session', () => {
+    expect(loginKindOf('bohrium')).toBe('paste')
     expect(canStartLoginInPlace('bohrium')).toBe(true)
-  })
-
-  it('parses a cached token count from an OpenAI usage frame', () => {
-    expect(parseUsage({ prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 2 } }))
-      .toEqual({ inputTokens: 10, outputTokens: 5, reasoningTokens: 2, cachedTokens: 3 })
   })
 })

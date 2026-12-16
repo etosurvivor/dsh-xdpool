@@ -1,12 +1,12 @@
 # Heybash
 
-## 1.2.9 — 接入玻尔·科学空间渠道
+## 1.2.9 — 接入玻尔·科学空间渠道（AccessKey）
 
-- 在登录通道与账号池中新增「玻尔·科学空间」渠道，直接复用本机「玻尔·科学空间」桌面客户端已登录的会话：插件只读取客户端 WebKit localStorage 里的 `scix-auth:prod` 令牌，不复制、不保存、不改动客户端登录态；在客户端退出登录后，下一次列模型即返回空。
-- 模型来自客户端同源的 `sigma-search` 网关（`tag=shrimp-brain-v2`），只暴露客户端选择器里可见的聊天模型，并带上上下文窗口、输出上限、图片输入与 reasoning 档位；模型名前缀「· x倍率」显示光子倍率。
-- **真实对话已打通**：该网关强制模型调用携带 `x-scix-execution` 桌面执行上下文（`generation` 由服务端按活跃 run 签发）。插件经本机 Brain host 完成真实调用——发现客户端进程（`BRAIN_AUTH_TOKEN`/`BRAIN_SCIX_AUTH_TOKEN`/`BRAIN_SCIX_BASE_URL` 均可从进程环境读取）→ 用同一登录态向本机网关 `/api/v1/brain-access` 换取 generation → 驱动本机 host `/api/v1/chat` 由它自建 run 真实应答 → 从会话诊断事件读取回复。每轮都新建独立会话，不打扰用户客户端里的对话；回复经校验后按流式块回放给选择器与对话记录。
-- 新增玻尔会话与光子钱包两条只读路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`），余额按光子展示，并额外报告客户端是否在运行（`hostReady`）；不提供登录/退出路由，明确提示登录在客户端进行。玻尔调用记录进插件用量台账（渠道 `bohrium`）。
-- 实机验证（真实客户端登录态，只读+受控调用）：模型列表 7 个、光子余额与等级读取正常；经宿主桥真实获得回复（`dsflash-high`→「你好」、`kimi-k3`→「我是 SciMaster…」），run 状态 completed，usage 齐全。
+- 在登录通道与账号池中新增「玻尔·科学空间」渠道，用玻尔官网创建的 AccessKey 接入，**不需要运行桌面客户端**。渠道卡片支持粘贴多个 Key，每个 Key 一个账号；凭据保存在插件数据目录（仅本人可读），列表只返回短摘要、不回显 Key。
+- 模型走玻尔官方 OpenAPI 的平台自有 `crayfish` agent，其模型选项即 DeepSeek：`deepseek-v4-pro`、`deepseek-v4-flash`。上下文窗口与图片输入取自厂商自己的模型表（两者均 1,000,000 窗口；flash 支持图片输入，pro 仅文本），不猜测。
+- **真实对话流式输出**：`POST /openapi/v4/shrimp/chat` 启动 run，`GET /openapi/v4/shrimp/chat/stream` 逐帧回放。lobster 运行时把事件流描述符放在 `text/event-stream` 响应体里，按响应体内容而非响应头区分运行时。图片经会话工作区上传后随请求附带。
+- 新增会话与光子钱包路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`）：支持粘贴、删除单个/全部 Key；余额按账号逐个读取光子。玻尔调用记录进插件用量台账（渠道 `bohrium`）。
+- 实机验证（AccessKey）：模型列表 2 个、光子余额读取正常；流式获得回复（`deepseek-v4-flash`→「光合作用是…」，`deepseek-v4-pro`→「你好」）；图片输入实测识别出纯色图片的颜色。
 
 ## 1.2.8 — 修复 DSH 0.3 发图失败
 

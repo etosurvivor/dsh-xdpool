@@ -2,10 +2,14 @@
  * 玻尔·科学空间 as a host adapter.
  *
  * Registered through `ctx.llm.registerAdapter`, because the picker reads that
- * registry and nothing else. The credential is the local desktop client's own
- * login state, re-read on every call — this plugin neither stores nor refreshes
- * it, so signing out of the client removes the channel's models on the next
- * listing.
+ * registry and nothing else. The credential is a Bohrium AccessKey the user
+ * pasted into the channel card; the adapter re-reads the store per call, so
+ * adding or removing a key shows up on the next model listing without a restart.
+ *
+ * DeepSeek is served by the platform's own `crayfish` agent, whose published
+ * options are `1` = deepseek-V4-pro and `2` = deepseek-V4-flash. The adapter
+ * resolves a picker model id to that option id, streams the reply through the
+ * official OpenAPI, and records one usage ledger entry per physical call.
  *
  * @module dsh-xdpool/bohrium-host-adapter
  */
@@ -13,9 +17,6 @@ import { randomUUID } from 'node:crypto'
 import {
   LlmAdapter,
   LlmError,
-  ReasoningEffortId,
-  ToolCallId,
-  type FinishReason,
   type GenerateOptions,
   type LlmModelInfo,
   type LlmProviderInfo,
@@ -24,43 +25,42 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import {
+  BOHRIUM_DEFAULT_CONTEXT,
+  BOHRIUM_DEFAULT_MAX_OUTPUT,
   BOHRIUM_PROVIDER_ID,
   BOHRIUM_PROVIDER_NAME,
   bohriumModelDisplayName,
+  type BohriumCredential,
   type BohriumModel,
 } from './bohrium-protocol.ts'
-import { readBohriumSession, type BohriumLocalSession } from './bohrium-local-session.ts'
-import { bohriumCatalog } from './bohrium-upstream.ts'
-import { discoverBohriumHost, streamBohriumTurn, BohriumHostError } from './bohrium-host-bridge.ts'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { defaultBohriumCredential, readBohriumCredentials } from './bohrium-store.ts'
+import {
+  bohriumOpenApiCatalog,
+  streamBohriumOpenApi,
+  BohriumOpenApiError,
+  type BohriumImageInput,
+} from './bohrium-openapi.ts'
 import type { TokenUsage, UsageRecorder } from './stats.ts'
-
-/** The output ceiling when the catalogue does not publish one. */
-const DEFAULT_MAX_OUTPUT = 32_000
 
 /** How long a live catalogue read stays usable. */
 const CATALOG_TTL_MS = 5 * 60_000
 
-/** The ladder's display names. */
-const EFFORT_LABELS: Readonly<Record<string, string>> = {
-  low: '低',
-  medium: '中',
-  high: '高',
-  max: '最高',
+/** The context provider interface the adapter reads for image bytes. */
+export interface BohriumAttachmentReader {
+  readImage: (ref: { attachmentId: unknown }) => Promise<{ data: Uint8Array; ref: { mediaType: string; name?: string } }>
 }
 
 export interface BohriumHostAdapterOptions {
-  /** Read the local client session per call; absent means "use real storage". */
-  session?: () => BohriumLocalSession | undefined
+  /** Read the stored credential per call; absent means "read the store". */
+  credential?: () => Promise<BohriumCredential | undefined>
+  /** All stored credentials, for the catalogue's account cache key. */
+  credentials?: () => Promise<readonly BohriumCredential[]>
   /** The plugin's usage ledger, so Bohrium calls appear under the `bohrium` channel. */
   usage?: Pick<UsageRecorder, 'record'> | undefined
-  /** The host bridge; absent means "discover and drive the real client". */
-  bridge?: {
-    discover: (signal?: AbortSignal) => Promise<import('./bohrium-host-bridge.ts').BohriumHostEndpoint | undefined>
-    run: (input: import('./bohrium-host-bridge.ts').BohriumRunInput) => AsyncIterable<import('./bohrium-host-bridge.ts').BohriumStreamEvent>
-  } | undefined
+  /** The host attachment store, used to read image bytes for an image turn. */
+  attachments?: () => BohriumAttachmentReader | undefined
+  /** Test seam: the stream implementation. */
+  stream?: typeof streamBohriumOpenApi
 }
 
 /** One content block as plain text, whether it is raw or already split. */
@@ -84,9 +84,8 @@ function blockText(content: unknown): string {
 /**
  * Flatten the conversation into one model-facing prompt.
  *
- * The Brain host takes a single user turn, so the whole history is rendered as
- * a transcript. System text leads, then each turn is labelled; images become a
- * literal `[图片]` marker because a fresh run has no attachment channel.
+ * The agent platform takes a single text turn per run, so the whole history is
+ * rendered as a transcript. System text leads, then each turn is labelled.
  */
 function flattenPrompt(options: GenerateOptions): string {
   const lines: string[] = []
@@ -106,23 +105,34 @@ function flattenPrompt(options: GenerateOptions): string {
   return lines.join('\n\n')
 }
 
-/** Collect every image attachment named by the messages. */
-function imageRefsOf(messages: GenerateOptions['messages']): Map<string, unknown> {
-  const refs = new Map<string, unknown>()
+/** Collect the durable image references a request carries. */
+function imageRefsOf(messages: GenerateOptions['messages']): { attachmentId: unknown }[] {
+  const refs: { attachmentId: unknown }[] = []
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue
     for (const block of message.content) {
       if (block.type !== 'image' || block.offloaded === true) continue
-      const id = String(block.attachment.attachmentId)
-      if (!refs.has(id)) refs.set(id, block.attachment)
+      refs.push(block.attachment)
     }
   }
   return refs
 }
 
-/** Whether a model accepts images. An unknown model is given the benefit of the doubt. */
-function acceptsImages(model: BohriumModel | undefined): boolean {
-  return model === undefined || model.input.includes('image')
+/** The file extension for an image media type, so the workspace keeps it. */
+function extensionOf(mediaType: string): string {
+  if (mediaType === 'image/jpeg') return '.jpg'
+  if (mediaType === 'image/webp') return '.webp'
+  if (mediaType === 'image/gif') return '.gif'
+  return '.png'
+}
+
+/** A safe workspace file name for one attached image. */
+function imageFileName(mediaType: string, name: string | undefined, id: unknown): string {
+  const base = (name === undefined || name === '' ? String(id) : name)
+    .replace(/[^a-zA-Z0-9._-]+/gu, '-')
+    .replace(/^[-.]+/u, '')
+  const extension = extensionOf(mediaType)
+  return base.toLowerCase().endsWith(extension) ? base : `${base}${extension}`
 }
 
 export class BohriumHostAdapter extends LlmAdapter {
@@ -130,8 +140,10 @@ export class BohriumHostAdapter extends LlmAdapter {
   private models: readonly BohriumModel[] = []
   private modelsAt = 0
   private modelsFor: string | undefined
-  private readonly onSession = (): BohriumLocalSession | undefined =>
-    this.options.session === undefined ? readBohriumSession() : this.options.session()
+  private readonly onCredential = (): Promise<BohriumCredential | undefined> =>
+    this.options.credential === undefined ? defaultBohriumCredential() : this.options.credential()
+  private readonly onCredentials = (): Promise<readonly BohriumCredential[]> =>
+    this.options.credentials === undefined ? readBohriumCredentials() : this.options.credentials()
 
   constructor(options: BohriumHostAdapterOptions = {}) {
     super()
@@ -143,9 +155,9 @@ export class BohriumHostAdapter extends LlmAdapter {
   }
 
   override async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
-    const session = this.onSession()
-    if (session === undefined || session.token === '') return []
-    await this.refresh(session)
+    const credential = await this.onCredential()
+    if (credential === undefined) return []
+    await this.refresh(credential)
     return this.models.map(model => this.describe(model))
   }
 
@@ -154,13 +166,12 @@ export class BohriumHostAdapter extends LlmAdapter {
     if (known !== undefined) return this.describe(known)
     // The live catalogue may not have been read yet (a direct call before the
     // picker listed it). Read it once rather than describing an unknown shape.
-    const session = this.onSession()
-    if (session !== undefined) await this.refresh(session)
+    const credential = await this.onCredential()
+    if (credential !== undefined) await this.refresh(credential)
     const fresh = this.models.find(row => row.id === model)
     if (fresh !== undefined) return this.describe(fresh)
     return this.describe({
-      id: model, name: model, contextWindow: 128_000, input: ['text'], efforts: [],
-      sortOrder: 1000,
+      id: model, name: model, contextWindow: BOHRIUM_DEFAULT_CONTEXT, input: ['text'], optionId: model, sortOrder: 1000,
     })
   }
 
@@ -170,20 +181,26 @@ export class BohriumHostAdapter extends LlmAdapter {
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    const session = this.onSession()
-    if (session === undefined || session.token === '') {
-      throw new LlmError('本机玻尔·科学空间还没有登录，或登录已过期。请先在该客户端登录。', 'auth')
+    const credential = await this.onCredential()
+    if (credential === undefined || credential.accessKey === '') {
+      throw new LlmError('还没有配置玻尔的 AccessKey。请在「玻尔·科学空间」渠道卡片里粘贴一个。', 'auth')
     }
     const modelId = typeof options['model'] === 'string' ? options['model'] : ''
     if (modelId === '') throw new LlmError('这条请求没有指定模型', 'invalid')
     const signal = options.signal instanceof AbortSignal ? options.signal : new AbortController().signal
+
+    if (this.models.length === 0) await this.refresh(credential)
+    const model = this.models.find(row => row.id === modelId)
+    if (model === undefined) {
+      throw new LlmError(`玻尔的这个 AccessKey 没有提供模型 ${modelId}`, 'invalid')
+    }
 
     /** One ledger entry per physical call, filed under the `bohrium` channel. */
     const turnId = randomUUID()
     let usageTotal: TokenUsage | undefined
     let ok = false
     try {
-      for await (const chunk of this.turn(options, session, modelId, signal)) {
+      for await (const chunk of this.turn(options, credential, model, signal)) {
         if (chunk.type === 'usage') {
           usageTotal = {
             inputTokens: chunk.usage.inputTokens,
@@ -200,7 +217,7 @@ export class BohriumHostAdapter extends LlmAdapter {
         channel: BOHRIUM_PROVIDER_ID,
         region: '',
         model: modelId,
-        ...(session.userId === undefined ? {} : { account: session.userId }),
+        ...(credential.userId === undefined ? {} : { account: credential.userId }),
         turnId,
         at: Date.now(),
         ok,
@@ -209,48 +226,46 @@ export class BohriumHostAdapter extends LlmAdapter {
     }
   }
 
-  /**
-   * One turn, answered by the local desktop client's Brain host.
-   *
-   * The client exposes no OpenAI endpoint to other processes — each model call
-   * needs an `x-scix-execution` context whose generation the server issues per
-   * active run. The host bridge mints one for a dedicated session and drives a
-   * real run, which is the only path that yields a genuine reply. Its answer is
-   * replayed as the usual stream blocks so the picker and transcript look like
-   * any other channel.
-   */
+  /** One turn, answered through the official OpenAPI. */
   private async *turn(
     options: GenerateOptions,
-    session: BohriumLocalSession,
-    modelId: string,
+    credential: BohriumCredential,
+    model: BohriumModel,
     signal: AbortSignal,
   ): AsyncGenerator<StreamChunk> {
-    if (this.models.length === 0) await this.refresh(session)
-    const model = this.models.find(row => row.id === modelId)
-    if (imageRefsOf(options.messages).size > 0 && !acceptsImages(model)) {
-      throw new LlmError(`${modelId} 只接受文本，这条请求带了图片`, 'invalid')
+    const images: BohriumImageInput[] = []
+    const refs = imageRefsOf(options.messages)
+    if (refs.length > 0) {
+      if (!model.input.includes('image')) {
+        throw new LlmError(`${modelId(model)} 只接受文本，这条请求带了图片`, 'invalid')
+      }
+      const store = this.options.attachments?.()
+      if (store === undefined) {
+        throw new LlmError('这条请求带了图片，但当前环境没有附件服务，无法把图片送到玻尔。', 'invalid')
+      }
+      for (const ref of refs) {
+        const stored = await store.readImage(ref)
+        images.push({
+          filename: imageFileName(stored.ref.mediaType, stored.ref.name, ref.attachmentId),
+          data: stored.data,
+          mediaType: stored.ref.mediaType,
+        })
+      }
     }
 
-    const bridge = this.options.bridge ?? { discover: discoverBohriumHost, run: streamBohriumTurn }
-    const endpoint = await bridge.discover(signal)
-    if (endpoint === undefined) {
-      throw new LlmError('没有找到本机正在运行的玻尔·科学空间客户端，请先打开并登录。', 'auth')
-    }
-
-    const scratch = mkdtempSync(join(tmpdir(), 'dsh-bohrium-'))
     let textIndex: number | undefined
     let reasoningIndex: number | undefined
     let nextIndex = 0
     let sawText = false
     let usageTotal: TokenUsage | undefined
+    const run = this.options.stream ?? streamBohriumOpenApi
     try {
-      for await (const event of bridge.run({
-        endpoint,
-        modelOptionId: `scix/${modelId}`,
+      for await (const event of run({
+        accessKey: credential.accessKey,
+        modelOptionId: model.optionId,
         text: flattenPrompt(options),
-        executionRoot: scratch,
         signal,
-        ...(options.maxTokens === undefined ? {} : { timeoutMs: Math.max(120_000, options.maxTokens * 40) }),
+        ...(images.length === 0 ? {} : { images }),
       })) {
         if (event.type === 'reasoning') {
           if (reasoningIndex === undefined) {
@@ -270,16 +285,16 @@ export class BohriumHostAdapter extends LlmAdapter {
             inputTokens: Math.max(0, event.usage.inputTokens - event.usage.cachedTokens),
             outputTokens: event.usage.outputTokens,
             cachedTokens: event.usage.cachedTokens,
-            reasoningTokens: event.usage.reasoningTokens,
+            reasoningTokens: 0,
           }
         }
       }
     } catch (error: unknown) {
       if (signal.aborted) throw error
-      const status = error instanceof BohriumHostError ? error.status : undefined
+      const status = error instanceof BohriumOpenApiError ? error.status : undefined
       const message = error instanceof Error ? error.message : String(error)
-      if (status === 401 || status === 403 || status === 409) {
-        throw new LlmError(`玻尔·科学空间的本机会话不可用，请在客户端确认已登录：${message}`, 'AUTH', status === undefined ? undefined : { status })
+      if (status === 401 || status === 403) {
+        throw new LlmError(`玻尔的 AccessKey 不可用，请在渠道卡片里确认：${message}`, 'AUTH', status === undefined ? undefined : { status })
       }
       const code = status === 429 ? 'RATE_LIMIT' : status === 504 ? 'TIMEOUT' : status === 400 ? 'INVALID_REQUEST' : 'UPSTREAM'
       throw new LlmError(message, code, status === undefined ? undefined : { status })
@@ -303,10 +318,10 @@ export class BohriumHostAdapter extends LlmAdapter {
   }
 
   /** Read the live catalogue at most once per TTL per account. */
-  private async refresh(session: BohriumLocalSession): Promise<void> {
-    const account = session.userId ?? session.token
+  private async refresh(credential: BohriumCredential): Promise<void> {
+    const account = credential.accessKey
     if (this.modelsFor === account && this.models.length > 0 && Date.now() - this.modelsAt < CATALOG_TTL_MS) return
-    const live = await bohriumCatalog(session.token)
+    const live = await bohriumOpenApiCatalog(account, new AbortController().signal)
     if (live.models.length > 0) {
       this.models = live.models
       this.modelsFor = account
@@ -314,38 +329,21 @@ export class BohriumHostAdapter extends LlmAdapter {
     }
   }
 
-  /** Validate the requested effort against the model's ladder when it declares one. */
-  private effortFor(requested: string, model: BohriumModel | undefined): string | undefined {
-    const efforts = model?.efforts ?? []
-    if (efforts.length === 0) return requested
-    if (efforts.includes(requested)) return requested
-    return model?.defaultEffort ?? efforts[efforts.length - 1]
-  }
-
   /** Everything the picker shows for one model. */
   private describe(model: BohriumModel): LlmResolvedModelInfo {
-    const efforts = model.efforts
     return {
       provider: BOHRIUM_PROVIDER_ID,
       id: model.id,
       name: bohriumModelDisplayName(model),
       ...(model.description === undefined ? {} : { description: model.description }),
       inputModalities: model.input.includes('image') ? ['text', 'image'] : ['text'],
-      defaultMaxTokens: model.maxOutputTokens ?? DEFAULT_MAX_OUTPUT,
+      defaultMaxTokens: BOHRIUM_DEFAULT_MAX_OUTPUT,
       context: { contextWindow: model.contextWindow },
-      ...(efforts.length === 0
-        ? {}
-        : {
-          reasoning: {
-            efforts: efforts.map(effort => ({
-              id: ReasoningEffortId(effort),
-              name: EFFORT_LABELS[effort] ?? effort,
-            })),
-            ...(model.defaultEffort === undefined
-              ? {}
-              : { defaultEffort: ReasoningEffortId(model.defaultEffort) }),
-          },
-        }),
     }
   }
+}
+
+/** The model's display name for error text. */
+function modelId(model: BohriumModel): string {
+  return model.name
 }

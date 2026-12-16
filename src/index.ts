@@ -1748,9 +1748,11 @@ function canonicalJson(value: unknown): string {
       },
     }))
     /**
-     * 玻尔·科学空间: session and photon wallet, read from the local desktop
-     * client. No login/logout route exists on purpose — the client owns the
-     * session.
+     * 玻尔·科学空间: paste AccessKeys, list accounts, read the photon wallet.
+     *
+     * The credential is the AccessKey the user creates in the Bohrium portal;
+     * the routes verify and store it, and the adapter serves the channel from
+     * that store with no desktop client running.
      */
     registerWebRouteFamily('bohrium', () => registerBohriumRoutes(webCtx, {
       adopted: () => { ownAdapterRefresherSlot.current?.() },
@@ -2424,14 +2426,17 @@ function canonicalJson(value: unknown): string {
             new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
           )
           /**
-           * 玻尔·科学空间: the credential is the local desktop client's own
-           * session. The adapter re-reads it per call, so signing in or out of
-           * the client is reflected on the next model listing / request.
+           * 玻尔·科学空间: the credential is a Bohrium AccessKey pasted into the
+           * channel card. The adapter re-reads the store per call, so adding or
+           * removing a key shows up on the next model listing / request.
            */
           releaseAdapterBohrium = registerExtraAdapter(
             [BOHRIUM_PROVIDER_ID],
             new BohriumHostAdapter({
               usage: usageRecorder,
+              attachments: () => ctx.get('attachments') as
+                | { readImage: (ref: { attachmentId: unknown }) => Promise<{ data: Uint8Array; ref: { mediaType: string; name?: string } }> }
+                | undefined,
             }),
           )
           /**

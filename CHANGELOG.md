@@ -4,9 +4,9 @@
 
 - 在登录通道与账号池中新增「玻尔·科学空间」渠道，直接复用本机「玻尔·科学空间」桌面客户端已登录的会话：插件只读取客户端 WebKit localStorage 里的 `scix-auth:prod` 令牌，不复制、不保存、不改动客户端登录态；在客户端退出登录后，下一次列模型即返回空。
 - 模型来自客户端同源的 `sigma-search` 网关（`tag=shrimp-brain-v2`），只暴露客户端选择器里可见的聊天模型，并带上上下文窗口、输出上限、图片输入与 reasoning 档位；模型名前缀「· x倍率」显示光子倍率。
-- 新增玻尔会话与光子钱包两条只读路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`），余额按光子展示；不提供登录/退出路由，明确提示登录在客户端进行。
-- 玻尔调用记录进插件用量台账（渠道 `bohrium`）。
-- 说明：本机实机验证时，该网关对模型调用强制要求 header `x-scix-execution`（base64url JSON，含 storeId/sessionId/runId/`generation`/scenario 等）。已解包客户端确认真实链路：UI → 本机 Brain host(127.0.0.1:53758) → 本机 SciX 网关(127.0.0.1:53628) → 云端 sigma-search；其中 `generation` 由服务端 `/api/v1/brain-access` 依据活跃 run 签发、仅经客户端 Rust 进程注入，磁盘不落。外部调用无此代际：无 header→`execution context is required`，UUID 非 canonical→`execution IDs must be canonical UUIDs`，带真实 run 但缺代际→`scenario is required` / `invalid generation execution context`；所有 tag、scenario 猜测值及 `/v1/chat`、`/v1/responses`、`/api/v1/chat` 均在同一步被拒。因此插件在客户端进程之外**无法构造**合法执行上下文（服务端按 run 的 generation 验签），真实对话回复本次未能在本机完成；模型列表（7 个）与光子余额读取均正常（HTTP 200）。可行方向是把调用放回客户端 Brain 进程内经其 Host SDK 桥接。
+- **真实对话已打通**：该网关强制模型调用携带 `x-scix-execution` 桌面执行上下文（`generation` 由服务端按活跃 run 签发）。插件经本机 Brain host 完成真实调用——发现客户端进程（`BRAIN_AUTH_TOKEN`/`BRAIN_SCIX_AUTH_TOKEN`/`BRAIN_SCIX_BASE_URL` 均可从进程环境读取）→ 用同一登录态向本机网关 `/api/v1/brain-access` 换取 generation → 驱动本机 host `/api/v1/chat` 由它自建 run 真实应答 → 从会话诊断事件读取回复。每轮都新建独立会话，不打扰用户客户端里的对话；回复经校验后按流式块回放给选择器与对话记录。
+- 新增玻尔会话与光子钱包两条只读路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`），余额按光子展示，并额外报告客户端是否在运行（`hostReady`）；不提供登录/退出路由，明确提示登录在客户端进行。玻尔调用记录进插件用量台账（渠道 `bohrium`）。
+- 实机验证（真实客户端登录态，只读+受控调用）：模型列表 7 个、光子余额与等级读取正常；经宿主桥真实获得回复（`dsflash-high`→「你好」、`kimi-k3`→「我是 SciMaster…」），run 状态 completed，usage 齐全。
 
 ## 1.2.8 — 修复 DSH 0.3 发图失败
 

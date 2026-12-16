@@ -294,48 +294,53 @@ describe('the host adapter', () => {
     expect(resolved.reasoning?.defaultEffort).toBe('high')
   })
 
-  it('emits the harness stream chunks for one turn and files usage under bohrium', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(CHAT_FRAMES)))
+  it('streams a real reply from the host bridge and files usage under bohrium', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
     const usage = new UsageRecorder()
-    const adapter = new BohriumHostAdapter({ session: () => session, usage })
-    const chunks = []
+    const calls: any[] = []
+    const bridge = {
+      discover: async () => ({ hostBase: 'http://127.0.0.1:1', hostToken: 'h', gatewayBase: 'http://127.0.0.1:2', gatewayToken: 'g', storeId: 'store' }),
+      run: async (input: any) => { calls.push(input); return { text: '你好呀', model: 'dsflash-high', usage: { inputTokens: 300, outputTokens: 12, reasoningTokens: 5, cachedTokens: 100 } } },
+    }
+    const adapter = new BohriumHostAdapter({ session: () => session, usage, bridge })
+    const chunks: any[] = []
     for await (const chunk of adapter.stream({
       provider: BOHRIUM_PROVIDER_ID,
       model: 'dsflash-high',
-      messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: '你是一个助手' }] },
+        { role: 'user', content: [{ type: 'text', text: '你好' }] },
+      ],
     } as never)) chunks.push(chunk)
-    const types = chunks.map(chunk => chunk.type)
-    expect(types).toContain('reasoning-delta')
-    expect(types).toContain('text-delta')
-    const finish = chunks.at(-1)
-    expect(finish).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(chunks.map(chunk => chunk.type)).toEqual(['block-start', 'text-delta', 'block-end', 'usage', 'finish'])
+    const text = chunks.find(chunk => chunk.type === 'text-delta')
+    expect(text?.type === 'text-delta' && text.text).toBe('你好呀')
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
     const usageChunk = chunks.find(chunk => chunk.type === 'usage')
     expect(usageChunk?.type === 'usage' && usageChunk.usage).toMatchObject({
-      inputTokens: 208, outputTokens: 25, cacheReadTokens: 100, reasoningTokens: 11, totalTokens: 333,
+      inputTokens: 200, outputTokens: 12, cacheReadTokens: 100, reasoningTokens: 5,
     })
+    expect(calls[0].modelOptionId).toBe('scix/dsflash-high')
+    expect(calls[0].text).toContain('[系统指令]')
+    expect(calls[0].text).toContain('[用户]')
     const recorded = usage.summary().entries
     expect(recorded).toHaveLength(1)
-    expect(recorded[0]).toMatchObject({
-      channel: 'bohrium', region: '', model: 'dsflash-high', account: '4816950', ok: true,
-      usage: { inputTokens: 208, outputTokens: 25, cachedTokens: 100, reasoningTokens: 11 },
-    })
+    expect(recorded[0]).toMatchObject({ channel: 'bohrium', model: 'dsflash-high', account: '4816950', ok: true })
   })
 
-  it('emits tool-call chunks and a tool-calls finish', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(TOOL_FRAMES)))
-    const adapter = new BohriumHostAdapter({ session: () => session })
-    const chunks = []
-    for await (const chunk of adapter.stream({
-      provider: BOHRIUM_PROVIDER_ID,
-      model: 'dsflash-high',
-      messages: [{ role: 'user', content: [{ type: 'text', text: '几点了' }] }],
-      tools: [{ name: 'get_time', description: 'get time', parameters: { type: 'object', properties: {} } }],
-    } as never)) chunks.push(chunk)
-    const call = chunks.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call')
-    expect(call?.type === 'block-end' && call.block).toEqual({
-      type: 'tool-call', id: 'call_abc', name: 'get_time', arguments: '{"city":"杭州"}',
+  it('reports auth when the desktop client is not running', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(SAMPLE_MODELS)))
+    const adapter = new BohriumHostAdapter({
+      session: () => session,
+      bridge: { discover: async () => undefined, run: async () => { throw new Error('unreachable') } },
     })
-    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
+    await expect((async () => {
+      for await (const _ of adapter.stream({
+        provider: BOHRIUM_PROVIDER_ID,
+        model: 'dsflash-high',
+        messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+      } as never)) { /* drain */ }
+    })()).rejects.toThrow(/没有找到本机正在运行的玻尔/)
   })
 
   it('refuses without a token instead of sending an anonymous request', async () => {

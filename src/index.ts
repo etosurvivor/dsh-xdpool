@@ -2431,9 +2431,6 @@ function canonicalJson(value: unknown): string {
           releaseAdapterBohrium = registerExtraAdapter(
             [BOHRIUM_PROVIDER_ID],
             new BohriumHostAdapter({
-              attachments: () => ctx.get('attachments') as
-                | { readImage: (ref: unknown, signal?: AbortSignal) => Promise<{ data: Uint8Array; ref: { mediaType: string } }> }
-                | undefined,
               usage: usageRecorder,
             }),
           )

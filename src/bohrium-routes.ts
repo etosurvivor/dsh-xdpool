@@ -17,6 +17,7 @@ import {
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { readBohriumSession } from './bohrium-local-session.ts'
 import { bohriumCatalog, bohriumWallet } from './bohrium-upstream.ts'
+import { discoverBohriumHost } from './bohrium-host-bridge.ts'
 import {
   BOHRIUM_CREDIT_UNIT,
   BOHRIUM_PROVIDER_ID,
@@ -77,6 +78,7 @@ export function registerBohriumRoutes(ctx: Context, deps: BohriumRouteOptions = 
             return json(res, 200, {
               ok: true,
               signedIn: false,
+              hostReady: false,
               accounts: [],
               name: BOHRIUM_PROVIDER_NAME,
               provider: BOHRIUM_PROVIDER_ID,
@@ -85,6 +87,9 @@ export function registerBohriumRoutes(ctx: Context, deps: BohriumRouteOptions = 
             })
           }
           const catalog = await bohriumCatalog(current.token)
+          // A logged-in client is not the same as a running one: model calls go
+          // through the client's Brain host, so report whether it answers now.
+          const host = await discoverBohriumHost().catch(() => undefined)
           const account = {
             id: current.userId ?? 'bohrium:local',
             ...(current.userId === undefined ? {} : { nickname: `玻尔账号 ${current.userId}` }),
@@ -92,12 +97,16 @@ export function registerBohriumRoutes(ctx: Context, deps: BohriumRouteOptions = 
           return json(res, 200, {
             ok: true,
             signedIn: true,
+            hostReady: host !== undefined,
             accounts: [account],
             name: BOHRIUM_PROVIDER_NAME,
             provider: BOHRIUM_PROVIDER_ID,
             ...(current.userId === undefined ? {} : { userId: current.userId }),
             ...(current.orgId === undefined ? {} : { orgId: current.orgId }),
             ...(current.expiresAt === undefined ? {} : { expiresAt: current.expiresAt }),
+            ...(host === undefined
+              ? { hint: '已登录，但没有检测到正在运行的「玻尔·科学空间」客户端；对话需要客户端保持打开。' }
+              : {}),
             ...(catalog.error === undefined ? {} : { warning: catalog.error }),
             models: catalog.models.map(model => ({
               id: model.id,

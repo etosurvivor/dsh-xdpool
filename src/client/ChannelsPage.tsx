@@ -469,13 +469,20 @@ export function ChannelsPage(_props: ChannelsPageProps) {
         credentials: 'same-origin',
       })
       const body = await response.json().catch(() => undefined) as
-        | { signedIn?: boolean; models?: readonly unknown[]; hint?: string; error?: string; name?: string }
+        | { signedIn?: boolean; hostReady?: boolean; models?: readonly unknown[]; hint?: string; error?: string; name?: string }
         | undefined
       if (!mounted.current || attempts.current.get(channel.id) !== token) return
       void loadOwn()
       if (body?.signedIn === true) {
         const count = Array.isArray(body.models) ? body.models.length : 0
-        finishDone(channel.id, `已检测到本机客户端的登录态${count > 0 ? `（${String(count)} 个模型）` : ''}`)
+        const suffix = count > 0 ? `（${String(count)} 个模型）` : ''
+        // A logged-in client that is not running cannot answer, because model
+        // calls go through its Brain host. Say so instead of a false "ready".
+        if (body.hostReady === false) {
+          finishDone(channel.id, `已检测到本机登录态${suffix}，但没有运行中的「玻尔·科学空间」客户端；对话需客户端保持打开。`)
+          return
+        }
+        finishDone(channel.id, `已检测到本机客户端的登录态${suffix}`)
         return
       }
       const detail = typeof body?.hint === 'string' && body.hint !== '' ? body.hint : body?.error

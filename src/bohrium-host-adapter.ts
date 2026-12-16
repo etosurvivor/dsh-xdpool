@@ -30,7 +30,11 @@ import {
   type BohriumModel,
 } from './bohrium-protocol.ts'
 import { readBohriumSession, type BohriumLocalSession } from './bohrium-local-session.ts'
-import { bohriumCatalog, bohriumChatStream, type BohriumMessage, type BohriumTool } from './bohrium-upstream.ts'
+import { bohriumCatalog } from './bohrium-upstream.ts'
+import { discoverBohriumHost, runBohriumTurn, BohriumHostError } from './bohrium-host-bridge.ts'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { TokenUsage, UsageRecorder } from './stats.ts'
 
 /** The output ceiling when the catalogue does not publish one. */
@@ -50,96 +54,56 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = {
 export interface BohriumHostAdapterOptions {
   /** Read the local client session per call; absent means "use real storage". */
   session?: () => BohriumLocalSession | undefined
-  /** Attachments service for image input; resolved lazily so the adapter carries no service. */
-  attachments?: () => { readImage: (ref: unknown, signal?: AbortSignal) => Promise<{ data: Uint8Array; ref: { mediaType: string } }> } | undefined
   /** The plugin's usage ledger, so Bohrium calls appear under the `bohrium` channel. */
   usage?: Pick<UsageRecorder, 'record'> | undefined
+  /** The host bridge; absent means "discover and drive the real client". */
+  bridge?: {
+    discover: (signal?: AbortSignal) => Promise<import('./bohrium-host-bridge.ts').BohriumHostEndpoint | undefined>
+    run: (input: import('./bohrium-host-bridge.ts').BohriumRunInput) => Promise<import('./bohrium-host-bridge.ts').BohriumRunResult>
+  } | undefined
 }
 
-/** Normalize one tool call block into the OpenAI wire shape. */
-function toolCallOf(block: Record<string, unknown>): { id: string; type: 'function'; function: { name: string; arguments: string } }[] {
-  if (block['type'] !== 'tool-call') return []
-  return [{
-    id: typeof block['id'] === 'string' && block['id'] !== '' ? block['id'] : 'call_0',
-    type: 'function',
-    function: {
-      name: typeof block['name'] === 'string' ? block['name'] : '',
-      arguments: typeof block['arguments'] === 'string' ? block['arguments'] : '{}',
-    },
-  }]
-}
-
-/**
- * One message's content as OpenAI accepts it.
- *
- * Images become data URLs through the attachment store. A block the provider
- * cannot take is refused rather than dropped: pretending the model saw a
- * picture it never received is the one outcome worse than an error.
- */
-function contentOf(content: unknown, images: ReadonlyMap<string, string>): string | Record<string, unknown>[] {
+/** One content block as plain text, whether it is raw or already split. */
+function blockText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
-  const parts: Record<string, unknown>[] = []
+  const out: string[] = []
   for (const raw of content) {
     if (raw === null || typeof raw !== 'object') continue
     const block = raw as Record<string, unknown>
-    if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'] !== '') {
-      parts.push({ type: 'text', text: block['text'] })
-      continue
-    }
-    if (block['type'] === 'image') {
-      const attachment = block['attachment']
-      const id = attachment !== null && typeof attachment === 'object'
-        ? String((attachment as Record<string, unknown>)['attachmentId'] ?? '')
-        : ''
-      const url = images.get(id)
-      if (url !== undefined) parts.push({ type: 'image_url', image_url: { url } })
-      continue
-    }
-    if (block['type'] === 'tool-result' && Array.isArray(block['content'])) {
-      for (const inner of block['content'] as unknown[]) {
-        if (inner !== null && typeof inner === 'object'
-          && (inner as Record<string, unknown>)['type'] === 'text'
-          && typeof (inner as Record<string, unknown>)['text'] === 'string') {
-          parts.push({ type: 'text', text: (inner as Record<string, unknown>)['text'] as string })
-        }
-      }
-    }
+    if (block['type'] === 'text' && typeof block['text'] === 'string') out.push(block['text'])
+    else if (block['type'] === 'reasoning' && typeof block['text'] === 'string') out.push(`[思考] ${block['text']}`)
+    else if (block['type'] === 'tool-call') {
+      out.push(`[调用工具 ${String(block['name'] ?? '')}] ${String(block['arguments'] ?? '')}`)
+    } else if (block['type'] === 'tool-result') out.push(blockText(block['content']))
+    else if (block['type'] === 'image') out.push('[图片]')
   }
-  return parts.length > 0 ? parts : ''
+  return out.join('\n')
 }
 
-/** Normalize one host message into the OpenAI wire shape. */
-function messageOf(message: unknown, images: ReadonlyMap<string, string>): BohriumMessage | undefined {
-  if (message === null || typeof message !== 'object') return undefined
-  const record = message as Record<string, unknown>
-  const role = typeof record['role'] === 'string' ? record['role'].toLowerCase() : ''
-  if (role === 'tool') {
-    const callId = typeof record['toolCallId'] === 'string' ? record['toolCallId'] : ''
-    return {
-      role: 'tool',
-      ...(callId === '' ? {} : { tool_call_id: callId }),
-      content: contentOf(record['content'], images),
+/**
+ * Flatten the conversation into one model-facing prompt.
+ *
+ * The Brain host takes a single user turn, so the whole history is rendered as
+ * a transcript. System text leads, then each turn is labelled; images become a
+ * literal `[图片]` marker because a fresh run has no attachment channel.
+ */
+function flattenPrompt(options: GenerateOptions): string {
+  const lines: string[] = []
+  const system = options.system ?? ''
+  if (system !== '') lines.push(`[系统指令]\n${system}`)
+  for (const message of options.messages) {
+    const role = typeof message.role === 'string' ? message.role : 'user'
+    if (role === 'system') {
+      const text = blockText(message.content)
+      if (text !== '') lines.push(`[系统指令]\n${text}`)
+      continue
     }
+    const label = role === 'assistant' ? '助手' : role === 'tool' ? '工具结果' : '用户'
+    const text = blockText(message.content)
+    if (text !== '') lines.push(`[${label}]\n${text}`)
   }
-  if (role === 'assistant' || role === 'model') {
-    const blocks = Array.isArray(record['content']) ? record['content'] as unknown[] : []
-    const text = blocks
-      .flatMap(block => block !== null && typeof block === 'object'
-        && (block as Record<string, unknown>)['type'] === 'text'
-        && typeof (block as Record<string, unknown>)['text'] === 'string'
-        ? [(block as Record<string, unknown>)['text'] as string] : [])
-      .join('')
-    const calls = blocks.flatMap(block => block !== null && typeof block === 'object'
-      ? toolCallOf(block as Record<string, unknown>)
-      : [])
-    return {
-      role: 'assistant',
-      content: text === '' && calls.length > 0 ? null : text,
-      ...(calls.length === 0 ? {} : { tool_calls: calls }),
-    }
-  }
-  return { role: 'user', content: contentOf(record['content'], images) }
+  return lines.join('\n\n')
 }
 
 /** Collect every image attachment named by the messages. */
@@ -154,21 +118,6 @@ function imageRefsOf(messages: GenerateOptions['messages']): Map<string, unknown
     }
   }
   return refs
-}
-
-/** The system prompt at the head of the conversation, split out for `options.system`. */
-function splitSystem(options: GenerateOptions): { system: string; messages: GenerateOptions['messages'] } {
-  const parts = [options.system ?? '']
-  let end = 0
-  for (const message of options.messages) {
-    if (message.role !== 'system') break
-    parts.push(message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(''))
-    end += 1
-  }
-  return {
-    system: parts.filter(part => part !== '').join('\n\n'),
-    messages: options.messages.slice(end),
-  }
 }
 
 /** Whether a model accepts images. An unknown model is given the benefit of the doubt. */
@@ -260,7 +209,16 @@ export class BohriumHostAdapter extends LlmAdapter {
     }
   }
 
-  /** One turn, translated onto the harness stream protocol. */
+  /**
+   * One turn, answered by the local desktop client's Brain host.
+   *
+   * The client exposes no OpenAI endpoint to other processes — each model call
+   * needs an `x-scix-execution` context whose generation the server issues per
+   * active run. The host bridge mints one for a dedicated session and drives a
+   * real run, which is the only path that yields a genuine reply. Its answer is
+   * replayed as the usual stream blocks so the picker and transcript look like
+   * any other channel.
+   */
   private async *turn(
     options: GenerateOptions,
     session: BohriumLocalSession,
@@ -269,159 +227,56 @@ export class BohriumHostAdapter extends LlmAdapter {
   ): AsyncGenerator<StreamChunk> {
     if (this.models.length === 0) await this.refresh(session)
     const model = this.models.find(row => row.id === modelId)
-
-    const { system, messages: hostMessages } = splitSystem(options)
-    const refs = imageRefsOf(options.messages)
-    if (refs.size > 0 && !acceptsImages(model)) {
+    if (imageRefsOf(options.messages).size > 0 && !acceptsImages(model)) {
       throw new LlmError(`${modelId} 只接受文本，这条请求带了图片`, 'invalid')
     }
-    const images = new Map<string, string>()
-    if (refs.size > 0) {
-      const attachments = this.options.attachments?.()
-      if (attachments === undefined) {
-        throw new LlmError('这条请求带了图片，但本机没有可用的附件服务', 'invalid')
-      }
-      for (const [id, ref] of refs) {
-        const stored = await attachments.readImage(ref, signal)
-        images.set(id, `data:${stored.ref.mediaType};base64,${Buffer.from(stored.data).toString('base64')}`)
-      }
+
+    const bridge = this.options.bridge ?? { discover: discoverBohriumHost, run: runBohriumTurn }
+    const endpoint = await bridge.discover(signal)
+    if (endpoint === undefined) {
+      throw new LlmError('没有找到本机正在运行的玻尔·科学空间客户端，请先打开并登录。', 'auth')
     }
-    const wire: BohriumMessage[] = []
-    for (const message of hostMessages) {
-      const converted = messageOf(message, images)
-      if (converted !== undefined) wire.push(converted)
-    }
-    const tools: BohriumTool[] = (options.tools ?? []).map(tool => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    }))
-    const requested = options.reasoningEffort
-    const effort = typeof requested === 'string' && requested !== ''
-      ? this.effortFor(requested, model)
-      : undefined
 
-    let textBlock: { index: number; text: string } | undefined
-    let reasoningBlock: { index: number; text: string } | undefined
-    const toolBlocks = new Map<number, { index: number; id: string; name: string; arguments: string }>()
-    let nextIndex = 0
-    let finishReason: string | undefined
-    let sawUsage = false
-    let sawOutput = false
-
-    const stream = bohriumChatStream({
-      token: session.token,
-      model: modelId,
-      messages: wire,
-      ...(system === '' ? {} : { system }),
-      ...(tools.length === 0 ? {} : { tools }),
-      ...(effort === undefined ? {} : { reasoningEffort: effort }),
-      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
-      ...(options.stop === undefined ? {} : { stop: options.stop }),
-      signal,
-    })
-
+    const scratch = mkdtempSync(join(tmpdir(), 'dsh-bohrium-'))
+    let result
     try {
-      for await (const event of stream) {
-        if (event.type === 'text') {
-          sawOutput = true
-          if (textBlock === undefined) {
-            textBlock = { index: nextIndex++, text: '' }
-            yield { type: 'block-start', index: textBlock.index, blockType: 'text' }
-          }
-          textBlock.text += event.text
-          yield { type: 'text-delta', index: textBlock.index, text: event.text }
-        } else if (event.type === 'reasoning') {
-          sawOutput = true
-          if (reasoningBlock === undefined) {
-            reasoningBlock = { index: nextIndex++, text: '' }
-            yield { type: 'block-start', index: reasoningBlock.index, blockType: 'reasoning' }
-          }
-          reasoningBlock.text += event.text
-          yield { type: 'reasoning-delta', index: reasoningBlock.index, text: event.text }
-        } else if (event.type === 'tool-call') {
-          sawOutput = true
-          let block = toolBlocks.get(event.index)
-          if (block === undefined) {
-            block = {
-              index: nextIndex++,
-              id: event.id ?? `call_${String(event.index)}`,
-              name: event.name ?? '',
-              arguments: '',
-            }
-            toolBlocks.set(event.index, block)
-            yield { type: 'block-start', index: block.index, blockType: 'tool-call' }
-          }
-          if (event.id !== undefined && event.id !== '') block.id = event.id
-          if (event.name !== undefined && event.name !== '') block.name = event.name
-          block.arguments += event.argumentsDelta
-          yield {
-            type: 'tool-call-delta',
-            index: block.index,
-            id: ToolCallId(block.id),
-            ...(event.name === undefined ? {} : { name: event.name }),
-            argumentsDelta: event.argumentsDelta,
-          }
-        } else if (event.type === 'usage') {
-          sawUsage = true
-          yield {
-            type: 'usage',
-            usage: {
-              inputTokens: Math.max(0, event.usage.input - event.usage.cached),
-              outputTokens: event.usage.output,
-              ...(event.usage.total === undefined ? {} : { totalTokens: event.usage.total }),
-              ...(event.usage.cached > 0 ? { cacheReadTokens: event.usage.cached } : {}),
-              ...(event.usage.reasoning > 0 ? { reasoningTokens: event.usage.reasoning } : {}),
-            },
-          }
-        } else {
-          finishReason = event.reason
-        }
-      }
+      result = await bridge.run({
+        endpoint,
+        modelOptionId: `scix/${modelId}`,
+        text: flattenPrompt(options),
+        executionRoot: scratch,
+        signal,
+        ...(options.maxTokens === undefined ? {} : { timeoutMs: Math.max(120_000, options.maxTokens * 40) }),
+      })
     } catch (error: unknown) {
       if (signal.aborted) throw error
-      const status = typeof (error as { status?: unknown } | null)?.status === 'number'
-        ? (error as { status: number }).status
-        : undefined
+      const status = error instanceof BohriumHostError ? error.status : undefined
       const message = error instanceof Error ? error.message : String(error)
-      if (status === 401 || status === 403) {
-        // A dead local session gets the action the user can actually take.
-        throw new LlmError(`玻尔·科学空间的登录已失效，请在客户端重新登录：${message}`, 'AUTH', { status })
+      if (status === 401 || status === 403 || status === 409) {
+        throw new LlmError(`玻尔·科学空间的本机会话不可用，请在客户端确认已登录：${message}`, 'AUTH', status === undefined ? undefined : { status })
       }
-      const code = status === 429 ? 'RATE_LIMIT' : status === 400 ? 'INVALID_REQUEST' : 'UPSTREAM'
+      const code = status === 429 ? 'RATE_LIMIT' : status === 504 ? 'TIMEOUT' : status === 400 ? 'INVALID_REQUEST' : 'UPSTREAM'
       throw new LlmError(message, code, status === undefined ? undefined : { status })
     }
 
-    for (const block of toolBlocks.values()) {
-      yield {
-        type: 'block-end',
-        index: block.index,
-        block: { type: 'tool-call', id: ToolCallId(block.id), name: block.name, arguments: block.arguments },
-      }
-    }
-    if (textBlock !== undefined) {
-      yield { type: 'block-end', index: textBlock.index, block: { type: 'text', text: textBlock.text } }
-    }
-    if (reasoningBlock !== undefined) {
-      yield {
-        type: 'block-end',
-        index: reasoningBlock.index,
-        block: { type: 'reasoning', text: reasoningBlock.text },
-      }
-    }
-
-    const reason: FinishReason = finishReason === 'length'
-      ? { kind: 'max-tokens' }
-      : finishReason === 'content_filter'
-        ? { kind: 'stop' }
-        : toolBlocks.size > 0 || finishReason === 'tool_calls'
-          ? { kind: 'tool-calls' }
-          : { kind: 'stop' }
-    if (!sawOutput && !sawUsage && finishReason === undefined) {
+    if (result.text === '') {
       throw new LlmError('玻尔·科学空间没有返回任何内容', 'EMPTY_RESPONSE')
     }
-    yield { type: 'finish', reason }
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: result.text }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: result.text } }
+    if (result.usage !== undefined) {
+      yield {
+        type: 'usage',
+        usage: {
+          inputTokens: Math.max(0, result.usage.inputTokens - result.usage.cachedTokens),
+          outputTokens: result.usage.outputTokens,
+          ...(result.usage.cachedTokens > 0 ? { cacheReadTokens: result.usage.cachedTokens } : {}),
+          ...(result.usage.reasoningTokens > 0 ? { reasoningTokens: result.usage.reasoningTokens } : {}),
+        },
+      }
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
   }
 
   /** Read the live catalogue at most once per TTL per account. */

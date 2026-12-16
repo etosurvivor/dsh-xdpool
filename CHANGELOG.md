@@ -6,7 +6,7 @@
 - 模型来自客户端同源的 `sigma-search` 网关（`tag=shrimp-brain-v2`），只暴露客户端选择器里可见的聊天模型，并带上上下文窗口、输出上限、图片输入与 reasoning 档位；模型名前缀「· x倍率」显示光子倍率。
 - 新增玻尔会话与光子钱包两条只读路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`），余额按光子展示；不提供登录/退出路由，明确提示登录在客户端进行。
 - 玻尔调用记录进插件用量台账（渠道 `bohrium`）。
-- 说明：本机实机验证时，该网关对不带 `x-scix-execution` 桌面执行上下文的模型调用返回 `invalid request: execution context is required`，因此真实对话回复未能在本机完成；模型列表与光子余额读取均正常（HTTP 200）。该执行上下文由桌面客户端进程内生成、随会话下发，插件无法在客户端之外伪造。
+- 说明：本机实机验证时，该网关对模型调用强制要求 header `x-scix-execution`（base64url JSON，含 storeId/sessionId/runId/`generation`/scenario 等）。已解包客户端确认真实链路：UI → 本机 Brain host(127.0.0.1:53758) → 本机 SciX 网关(127.0.0.1:53628) → 云端 sigma-search；其中 `generation` 由服务端 `/api/v1/brain-access` 依据活跃 run 签发、仅经客户端 Rust 进程注入，磁盘不落。外部调用无此代际：无 header→`execution context is required`，UUID 非 canonical→`execution IDs must be canonical UUIDs`，带真实 run 但缺代际→`scenario is required` / `invalid generation execution context`；所有 tag、scenario 猜测值及 `/v1/chat`、`/v1/responses`、`/api/v1/chat` 均在同一步被拒。因此插件在客户端进程之外**无法构造**合法执行上下文（服务端按 run 的 generation 验签），真实对话回复本次未能在本机完成；模型列表（7 个）与光子余额读取均正常（HTTP 200）。可行方向是把调用放回客户端 Brain 进程内经其 Host SDK 桥接。
 
 ## 1.2.8 — 修复 DSH 0.3 发图失败
 

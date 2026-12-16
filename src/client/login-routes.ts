@@ -64,7 +64,15 @@ export const PASTE_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /** 一个渠道该怎么登录。 */
-export type LoginKind = 'window' | 'paste' | 'pack'
+export type LoginKind = 'window' | 'paste' | 'pack' | 'local'
+
+/**
+ * 登录态由外部本机客户端提供的渠道。
+ *
+ * 玻尔·科学空间就是这一类：插件只读取客户端已有的会话，不打开登录页，也不写
+ * 客户端的数据。「登录」按钮在这里只是重新检测客户端登录态。
+ */
+const LOCAL_CHANNELS: ReadonlySet<string> = new Set(['bohrium'])
 
 /**
  * 判断一家渠道走哪条路。
@@ -73,6 +81,7 @@ export type LoginKind = 'window' | 'paste' | 'pack'
  * 再看粘贴，剩下的都是 pack 自己带登录页的。
  */
 export function loginKindOf(channelId: string): LoginKind {
+  if (LOCAL_CHANNELS.has(channelId)) return 'local'
   if (WINDOW_LOGIN_ROUTES[channelId] !== undefined) return 'window'
   if (PASTE_ROUTES[channelId] !== undefined) return 'paste'
   return 'pack'

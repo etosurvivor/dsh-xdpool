@@ -69,6 +69,7 @@ export type ChannelProviderId =
   | 'zcode'
   | 'gemini'
   | 'doubao'
+  | 'bohrium'
 export interface ChannelDescriptor {
   id: ChannelProviderId
   name: string
@@ -103,7 +104,7 @@ export interface ChannelDescriptor {
    * something the vendor's own page offers, not something this card chooses.
    * Carrying it here claimed a choice we do not make.
    */
-  login: 'browser'
+  login: 'browser' | 'apikey' | 'oauth' | 'device' | 'paste' | 'local'
   /**
    * Whether the vendor offers a phone-code path on its own login page.
    *
@@ -133,7 +134,7 @@ export interface ChannelDescriptor {
   credits?: {
     claim?: boolean
     status?: boolean
-    unit?: 'tokens' | 'dollars'
+    unit?: string
     /** Percentages per quota bucket rather than a credit total. */
     quota?: boolean
   }

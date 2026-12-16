@@ -34,6 +34,9 @@ import { registerAutoclawRoutes } from './autoclaw-routes.ts'
 import { registerMagicrewRoutes } from './magicrew-routes.ts'
 import { autoclawCredentialFor } from './autoclaw-store.ts'
 import { AUTOCLAW_CN, AUTOCLAW_INTL } from './autoclaw-protocol.ts'
+import { BohriumHostAdapter } from './bohrium-host-adapter.ts'
+import { registerBohriumRoutes } from './bohrium-routes.ts'
+import { BOHRIUM_PROVIDER_ID } from './bohrium-protocol.ts'
 import { defaultMarvisAccount, readMarvisAccounts } from './marvis-store.ts'
 import { DOUBAO_MODELS } from './doubao-catalog.ts'
 import { readStoredAccounts, readStoredSession, removeStoredAccount, removeStoredSession, writeStoredAccount } from './doubao-store.ts'
@@ -1744,6 +1747,15 @@ function canonicalJson(value: unknown): string {
         adoptDoubaoSession(await readStoredSession())
       },
     }))
+    /**
+     * 玻尔·科学空间: session and photon wallet, read from the local desktop
+     * client. No login/logout route exists on purpose — the client owns the
+     * session.
+     */
+    registerWebRouteFamily('bohrium', () => registerBohriumRoutes(webCtx, {
+      adopted: () => { ownAdapterRefresherSlot.current?.() },
+      trustedHosts,
+    }))
     registerWebRouteFamily('channel usage', () => registerChannelUsageRoute(webCtx, { pool: () => current().distribution ?? 'priority' }))
     registerWebRouteFamily('account pool', () => registerPoolStatusRoute(webCtx, {
     pool: core.pool,
@@ -2318,6 +2330,7 @@ function canonicalJson(value: unknown): string {
         let releaseAdapterBaizhi: AdapterHandle | undefined
         let releaseAdapterAutoclaw: AdapterHandle | undefined
         let releaseAdapterAutoclawCn: AdapterHandle | undefined
+        let releaseAdapterBohrium: AdapterHandle | undefined
         const registerExtraAdapter = (routes: string[], adapter: Parameters<typeof ctx.llm.registerAdapter>[1]): AdapterHandle | undefined => {
           try { return ctx.llm.registerAdapter(routes, adapter) }
           catch (error: unknown) { ctx.logger.warn('heybash-xdpool: optional channel unavailable', routes[0], describeError(error)); return undefined }
@@ -2411,6 +2424,20 @@ function canonicalJson(value: unknown): string {
             new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
           )
           /**
+           * 玻尔·科学空间: the credential is the local desktop client's own
+           * session. The adapter re-reads it per call, so signing in or out of
+           * the client is reflected on the next model listing / request.
+           */
+          releaseAdapterBohrium = registerExtraAdapter(
+            [BOHRIUM_PROVIDER_ID],
+            new BohriumHostAdapter({
+              attachments: () => ctx.get('attachments') as
+                | { readImage: (ref: unknown, signal?: AbortSignal) => Promise<{ data: Uint8Array; ref: { mediaType: string } }> }
+                | undefined,
+              usage: usageRecorder,
+            }),
+          )
+          /**
            * A sign-in must reach the picker without a restart.
            *
            * These adapters re-read their store on every `listModels`, but the HOST caches the
@@ -2430,6 +2457,7 @@ function canonicalJson(value: unknown): string {
               [releaseAdapterMonkeycodeIntl, MONKEYCODE_INTL.id],
               [releaseAdapterAutoclaw, AUTOCLAW_INTL.id],
               [releaseAdapterAutoclawCn, AUTOCLAW_CN.id],
+              [releaseAdapterBohrium, BOHRIUM_PROVIDER_ID],
             ] as const) {
               if (handle === undefined) continue
               try {
@@ -2457,6 +2485,7 @@ function canonicalJson(value: unknown): string {
           releaseAdapterBaizhi?.()
           releaseAdapterAutoclaw?.()
           releaseAdapterAutoclawCn?.()
+          releaseAdapterBohrium?.()
           return
         }
         try {

@@ -17,9 +17,11 @@ import {
  * method allowlist cannot quietly drift from the pack's own HTTP surface.
  */
 describe('login channel roster', () => {
-  it('lists twenty-four channels', () => {
-    // Thirteen from the pack plus Doubao, whose lane this plugin serves itself.
-    expect(REGISTERED_CHANNELS).toHaveLength(24)
+  it('lists twenty-five channels', () => {
+    // Thirteen from the pack plus Doubao and the plugin's own channels
+    // (Astro Studio, Baizhi, ...), last of which is Bohrium reusing the local
+    // desktop client's session.
+    expect(REGISTERED_CHANNELS).toHaveLength(25)
   })
   it('gives every channel a unique id', () => {
     const ids = REGISTERED_CHANNELS.map((channel) => channel.id)
@@ -68,8 +70,12 @@ describe('login channel roster', () => {
      *             sign-in needs a captcha the plugin cannot answer.
      *   apikey  — Qiniu, which has no sign-in at all: a console key IS the account.
      */
+    /**
+     * `local` is Bohrium: its sign-in lives in the desktop client, and the card
+     * only re-reads that session instead of opening any login page.
+     */
     expect([...new Set(REGISTERED_CHANNELS.map((channel) => channel.login))].sort())
-      .toEqual(['apikey', 'browser', 'oauth', 'paste'])
+      .toEqual(['apikey', 'browser', 'local', 'oauth', 'paste'])
   })
   it('states the free allowance in Chinese on every card', () => {
     for (const channel of REGISTERED_CHANNELS) {

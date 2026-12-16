@@ -76,6 +76,8 @@ import {
   POOL_BAIZHI_SESSION_PATH,
   POOL_AUTOCLAW_CN_SESSION_PATH,
   POOL_AUTOCLAW_INTL_SESSION_PATH,
+  POOL_BOHRIUM_SESSION_PATH,
+  POOL_BOHRIUM_WALLET_PATH,
   POOL_ASTUDIO_CHECKIN_PATH,
   POOL_BAIZHI_CHECKIN_PATH,
   POOL_MAGICREW_CN_CHECKIN_PATH,
@@ -675,6 +677,52 @@ async function readMarvisSession(): Promise<
   }
 }
 
+/**
+ * 玻尔·科学空间的本机客户端会话。
+ *
+ * 登录态属于「玻尔·科学空间」客户端：这里只 GET 插件路由，把客户端的账号和
+ * 模型读出来给账号池的渠道卡片用。读不到就是没登录，不改客户端数据。
+ */
+async function readBohriumSession(): Promise<
+  { accounts: readonly ChannelAccount[]; models: readonly { id: string; name: string; description?: string; contextWindow?: number }[] } | undefined
+> {
+  try {
+    const response = await fetch(POOL_BOHRIUM_SESSION_PATH, { credentials: 'same-origin' })
+    if (!response.ok) return undefined
+    const body = await response.json().catch(() => undefined) as
+      | {
+        signedIn?: boolean
+        accounts?: readonly { id?: unknown; nickname?: unknown }[]
+        models?: readonly { id?: unknown; name?: unknown; description?: unknown; contextWindow?: unknown }[]
+      }
+      | undefined
+    if (body?.signedIn !== true) return undefined
+    const accounts: ChannelAccount[] = []
+    for (const row of Array.isArray(body.accounts) ? body.accounts : []) {
+      if (typeof row.id !== 'string' || row.id === '') continue
+      accounts.push({
+        id: row.id,
+        provider: 'bohrium',
+        ...(typeof row.nickname === 'string' && row.nickname !== '' ? { nickname: row.nickname } : {}),
+        enabled: true,
+      })
+    }
+    const models = (Array.isArray(body.models) ? body.models : [])
+      .filter((model): model is { id: string; name: string; description?: string; contextWindow?: number } =>
+        typeof model.id === 'string' && model.id !== '' && typeof model.name === 'string')
+      .map(model => ({
+        id: model.id,
+        name: model.name,
+        ...(typeof model.description === 'string' && model.description !== '' ? { description: model.description } : {}),
+        ...(typeof model.contextWindow === 'number' && Number.isFinite(model.contextWindow)
+          ? { contextWindow: model.contextWindow } : {}),
+      }))
+    return { accounts, models }
+  } catch {
+    return undefined
+  }
+}
+
 /** 后端给的英文错误换成中文；认不出来的就说一句通用的，不把英文原样摆出来。 */
 function marvisErrorText(raw: string): string {
   const status = /HTTP\s+(\d{3})/u.exec(raw)?.[1]
@@ -872,6 +920,7 @@ function creditUnitLabel(channel: PoolWebChannel, t: Translate | undefined): str
   const unit = channel.credits?.unit
   if (unit === 'dollars') return t?.('channelpool.creditsDollar') ?? 'USD'
   if (unit === 'tokens') return t?.('channelpool.creditsToken') ?? 'tokens'
+  if (unit === 'photons') return t?.('channelpool.creditsPhoton') ?? '光子'
   if (channel.credits?.quota === true) return t?.('channelpool.creditsQuota') ?? 'quota'
   return t?.('channelpool.creditsUnit') ?? 'credits'
 }
@@ -978,6 +1027,8 @@ const OWN_WALLET_ROUTES: Readonly<Record<string, string>> = {
   /* 超级麦吉两站各自的钱包路由（magicrew-routes.ts 实现） */
   'magicrew': POOL_MAGICREW_CN_WALLET_PATH,
   'magicrew-intl': POOL_MAGICREW_INTL_WALLET_PATH,
+  /* 玻尔·科学空间：光子余额来自客户端同一账号的配额接口 */
+  'bohrium': POOL_BOHRIUM_WALLET_PATH,
 }
 
 /** 从一家自己的钱包路由读余额；失败返回 undefined，卡片就不印数字。 */
@@ -1058,6 +1109,7 @@ const OWN_SESSION_ROUTES: Readonly<Record<string, string>> = {
   'baizhi': POOL_BAIZHI_SESSION_PATH,
   'autoclaw': POOL_AUTOCLAW_CN_SESSION_PATH,
   'autoclaw-intl': POOL_AUTOCLAW_INTL_SESSION_PATH,
+  'bohrium': POOL_BOHRIUM_SESSION_PATH,
 }
 
 /**
@@ -1331,11 +1383,12 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       const rosterIds = REGISTERED_CHANNELS
         .filter(channel => !REGION_OWNED_CHANNELS.has(channel.id))
         .map(channel => channel.id)
-      const [channelsRaw, firstStatus, doubaoAccounts, marvisSession] = await Promise.all([
+      const [channelsRaw, firstStatus, doubaoAccounts, marvisSession, bohriumSession] = await Promise.all([
         fetchChannels(),
         cachedProviderStatus(rosterIds),
         readDoubaoAccounts(),
         readMarvisSession(),
+        readBohriumSession(),
       ])
       const channels = channelsRaw.filter(channel => !REGION_OWNED_CHANNELS.has(channel.id))
       // `account.list` filters by provider on its very first line
@@ -1370,7 +1423,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         .map(channel => channel.id)
         .filter(id => (statuses.get(id)?.accountsTotal ?? 0) > 0
           || (id === 'doubao' && doubaoAccounts.length > 0)
-          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0))
+          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0)
+          || (id === 'bohrium' && (bohriumSession?.accounts.length ?? 0) > 0))
       // Facts are fetched AFTER the model lists below, not before: the host's
       // own listing is gated per provider, and a gated channel answers "no
       // models" even while its card shows nine. The ids this page just rendered
@@ -1402,11 +1456,15 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
           ? Promise.resolve({ ok: true, value: { accounts: doubaoAccounts } } as ChannelRpcEnvelope)
           : provider === 'marvis'
             ? Promise.resolve({ ok: true, value: { accounts: marvisSession?.accounts ?? [] } } as ChannelRpcEnvelope)
+            : provider === 'bohrium'
+              ? Promise.resolve({ ok: true, value: { accounts: bohriumSession?.accounts ?? [] } } as ChannelRpcEnvelope)
             : callPack('account.list', { provider })
         const modelsPromise = provider === 'doubao'
           ? readDoubaoModels().then(models => ({ ok: true, value: { models } } as ChannelRpcEnvelope))
           : provider === 'marvis'
             ? Promise.resolve({ ok: true, value: { models: marvisSession?.models ?? [] } } as ChannelRpcEnvelope)
+            : provider === 'bohrium'
+              ? Promise.resolve({ ok: true, value: { models: bohriumSession?.models ?? [] } } as ChannelRpcEnvelope)
             : callPack('model.list', { provider })
         // `callPack` answers an `ok: false` envelope as a value rather than a
         // rejection, so the catch arms only cover the transport itself.

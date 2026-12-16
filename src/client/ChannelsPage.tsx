@@ -36,6 +36,7 @@ import {
   POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH,
   POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH,
   POOL_BAIZHI_SESSION_PATH,
+  POOL_BOHRIUM_SESSION_PATH,
   POOL_BAIZHI_BROWSER_LOGIN_PATH,
   POOL_AUTOCLAW_INTL_SESSION_PATH,
   POOL_AUTOCLAW_CN_SESSION_PATH,
@@ -92,7 +93,7 @@ interface ChannelUiState {
   /** 粘贴框里正在输入的内容（只在内存里，不落盘）。 */
   paste?: string | undefined
   /** 这次登录走哪条路：pack 登录页 / 插件自己开的窗口 / 粘贴凭据。 */
-  via?: 'pack' | 'window' | 'paste' | undefined
+  via?: 'pack' | 'window' | 'paste' | 'local' | undefined
   /** 开始登录时这家已有几个账号 —— 「我已完成登录」靠它判断有没有多出来。 */
   startCount?: number | undefined
   /** 腾讯 Marvis 用哪条登录路：QQ 还是微信。 */
@@ -134,6 +135,7 @@ const OWN_SESSION_ROUTES: Readonly<Record<string, string>> = {
   'baizhi': POOL_BAIZHI_SESSION_PATH,
   'autoclaw': POOL_AUTOCLAW_INTL_SESSION_PATH,
   'autoclaw-cn': POOL_AUTOCLAW_CN_SESSION_PATH,
+  'bohrium': POOL_BOHRIUM_SESSION_PATH,
   'doubao': POOL_DOUBAO_SESSION_PATH,
   'marvis': POOL_MARVIS_SESSION_PATH,
 }
@@ -169,6 +171,7 @@ function canPaste(channel: { id: string }): boolean {
 function signInHint(channel: PoolWebChannel): string {
   if (channel.id === 'doubao') return '扫码或填手机号都行；豆包已关闭第三方扫码接口，只能这样登。'
   if (channel.id === 'marvis') return '用 QQ 扫码或账号授权，不需要 API Key。'
+  if (channel.id === 'bohrium') return '登录在「玻尔·科学空间」客户端里完成；本页只检测它的登录态，不保存令牌。'
   if (channel.smsHint === true) return '该页二维码很快就会失效，建议用同屏的短信验证码登录。'
   return '用手机号或已有的登录方式都行。'
 }
@@ -450,6 +453,38 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     setActive(channel.id)
     setUi(prev => ({ ...prev, [channel.id]: { phase: 'paste-credential', paste: '' } }))
   }, [bump, stopPolling])
+  /**
+   * 重新检测本机客户端提供的登录态。
+   *
+   * 玻尔·科学空间的会话属于它自己的桌面客户端：这里不打开登录页、不写客户端
+   * 数据，只 GET 一次插件路由确认客户端当前是否登录。登录或退出都在客户端里做。
+   */
+  const detectLocalSession = useCallback(async (channel: PoolWebChannel): Promise<void> => {
+    const token = bump(channel.id)
+    setActive(channel.id)
+    setUi(prev => ({ ...prev, [channel.id]: { phase: 'signing-in', via: 'local' } }))
+    try {
+      const response = await fetch(POOL_BOHRIUM_SESSION_PATH, {
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      const body = await response.json().catch(() => undefined) as
+        | { signedIn?: boolean; models?: readonly unknown[]; hint?: string; error?: string; name?: string }
+        | undefined
+      if (!mounted.current || attempts.current.get(channel.id) !== token) return
+      void loadOwn()
+      if (body?.signedIn === true) {
+        const count = Array.isArray(body.models) ? body.models.length : 0
+        finishDone(channel.id, `已检测到本机客户端的登录态${count > 0 ? `（${String(count)} 个模型）` : ''}`)
+        return
+      }
+      const detail = typeof body?.hint === 'string' && body.hint !== '' ? body.hint : body?.error
+      fail(channel.id, zh(detail, '没检测到登录态，请先在本机「玻尔·科学空间」客户端登录。'), 'local')
+    } catch (cause: unknown) {
+      if (!mounted.current || attempts.current.get(channel.id) !== token) return
+      fail(channel.id, zh(cause instanceof Error ? cause.message : undefined, '没能读取本机客户端的登录态，可以再试一次。'), 'local')
+    }
+  }, [bump, fail, finishDone, loadOwn])
   /** 卡片上的「登录 / 再登一个」。 */
   const start = useCallback((channel: PoolWebChannel): void => {
     /*
@@ -462,12 +497,16 @@ export function ChannelsPage(_props: ChannelsPageProps) {
       setActive(channel.id)
       return
     }
+    if (channel.id === 'bohrium') {
+      void detectLocalSession(channel)
+      return
+    }
     if (WINDOW_LOGIN_ROUTES[channel.id] === undefined && canPaste(channel)) {
       startPaste(channel)
       return
     }
     void signIn(channel, countFor(channel))
-  }, [countFor, signIn, startPaste])
+  }, [countFor, detectLocalSession, signIn, startPaste])
   const initialLoginStarted = useRef(false)
   useEffect(() => {
     if (initialLoginStarted.current || _props.initialLoginChannel === undefined) return
@@ -668,7 +707,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
               </div>
             </>
           )}
-          {phase === 'signing-in' && activeUi.via !== 'paste' && (
+          {phase === 'signing-in' && activeUi.via !== 'paste' && activeUi.via !== 'local' && (
             <>
               <div className="banner">
                 <span className="banner-icon"><span className="spinner" /></span>
@@ -718,6 +757,22 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>
               {activeUi.message !== undefined && <p className="hint">{activeUi.message}</p>}
+            </>
+          )}
+          {phase === 'signing-in' && activeUi.via === 'local' && (
+            <>
+              <div className="banner">
+                <span className="banner-icon"><span className="spinner" /></span>
+                <span className="banner-body">
+                  <span className="banner-t">正在检测本机客户端的登录态…</span>
+                  <span className="banner-d">
+                    {`登录在「${channel.name}」客户端里进行；这里只读取，不保存令牌，也不改动客户端。`}
+                  </span>
+                </span>
+              </div>
+              <div className="row">
+                <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
+              </div>
             </>
           )}
           {phase === 'signing-in' && activeUi.via === 'paste' && (

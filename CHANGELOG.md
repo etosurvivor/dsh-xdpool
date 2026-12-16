@@ -1,5 +1,13 @@
 # Heybash
 
+## 1.2.9 — 接入玻尔·科学空间渠道
+
+- 在登录通道与账号池中新增「玻尔·科学空间」渠道，直接复用本机「玻尔·科学空间」桌面客户端已登录的会话：插件只读取客户端 WebKit localStorage 里的 `scix-auth:prod` 令牌，不复制、不保存、不改动客户端登录态；在客户端退出登录后，下一次列模型即返回空。
+- 模型来自客户端同源的 `sigma-search` 网关（`tag=shrimp-brain-v2`），只暴露客户端选择器里可见的聊天模型，并带上上下文窗口、输出上限、图片输入与 reasoning 档位；模型名前缀「· x倍率」显示光子倍率。
+- 新增玻尔会话与光子钱包两条只读路由（`/plugins/dsh-xdpool/bohrium/session`、`/bohrium/wallet`），余额按光子展示；不提供登录/退出路由，明确提示登录在客户端进行。
+- 玻尔调用记录进插件用量台账（渠道 `bohrium`）。
+- 说明：本机实机验证时，该网关对不带 `x-scix-execution` 桌面执行上下文的模型调用返回 `invalid request: execution context is required`，因此真实对话回复未能在本机完成；模型列表与光子余额读取均正常（HTTP 200）。该执行上下文由桌面客户端进程内生成、随会话下发，插件无法在客户端之外伪造。
+
 ## 1.2.8 — 修复 DSH 0.3 发图失败
 
 - 修复 DSH 0.3 上通过 WorkBuddy、聚合路由和 Magpie 发送图片时的 `INVALID_ATTACHMENT_REF` 错误，保留旧版宿主的图片输入兼容。

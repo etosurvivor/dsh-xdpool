@@ -308,6 +308,11 @@ export const POOL_DOUBAO_SESSION_PATH = '/plugins/dsh-xdpool/doubao/session'
 export const POOL_DOUBAO_QUOTA_PATH = '/plugins/dsh-xdpool/doubao/quota'
 /** Model menu and persisted selection. */
 export const POOL_DOUBAO_MODELS_PATH = '/plugins/dsh-xdpool/doubao/models'
+
+/** 玻尔·科学空间: the local desktop client's login state, read-only. */
+export const POOL_BOHRIUM_SESSION_PATH = '/plugins/dsh-xdpool/bohrium/session'
+/** 玻尔·科学空间: photon balance and membership. */
+export const POOL_BOHRIUM_WALLET_PATH = '/plugins/dsh-xdpool/bohrium/wallet'
 /**
  * The `reason` the channel document carries when the login-channel route is
  * already owned by another plugin.
@@ -624,7 +629,7 @@ export interface PoolWebChannel {
   accent: string
   /** One Chinese line on what the free allowance actually is. */
   note: string
-  loginKind: 'browser'
+  loginKind: 'browser' | 'apikey' | 'oauth' | 'device' | 'paste' | 'local'
   /** True when this plugin's own account pool already serves this channel. */
   ownedByPool: boolean
   /**
@@ -637,7 +642,7 @@ export interface PoolWebChannel {
    */
   smsHint?: boolean
   /** A sentence shown beside the button, for a login that needs explaining. */
-  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'magicrew' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw'
+  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'magicrew' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw' | 'bohrium'
   /**
    * What the pack can report about this vendor's credits, when it can report
    * something at all.
@@ -653,7 +658,7 @@ export interface PoolWebChannel {
   credits?: {
     claim?: boolean
     status?: boolean
-    unit?: 'tokens' | 'dollars'
+    unit?: string
     /** Percentages per quota bucket rather than a credit total. */
     quota?: boolean
   }

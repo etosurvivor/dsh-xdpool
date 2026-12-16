@@ -23,7 +23,7 @@ export interface ChannelDescriptor {
   domain?: string
   accent?: string
   note?: string
-  login: 'browser' | 'apikey' | 'oauth' | 'device' | 'paste'
+  login: 'browser' | 'apikey' | 'oauth' | 'device' | 'paste' | 'local'
   credits?: {
     /** The vendor reports percentage windows rather than a spendable total. */
     quota?: boolean
@@ -37,7 +37,7 @@ export interface ChannelDescriptor {
   /** Rows whose login page shows a phone code on the same screen as the QR. */
   smsHint?: boolean
   /** A sentence shown beside the button, for a login that needs explaining. */
-  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw' | 'magicrew'
+  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw' | 'magicrew' | 'bohrium'
   /** Whether the channel is served by this plugin rather than by the pack. */
   ownedByPool?: boolean
 }
@@ -283,5 +283,16 @@ export const REGISTERED_CHANNELS: readonly ChannelDescriptor[] = [
     login: 'browser',
     loginHint: 'doubao',
     credits: {'quota':true},
+  },
+  {
+    id: 'bohrium',
+    name: '玻尔·科学空间',
+    org: '玻尔',
+    domain: 'www.bohrium.com',
+    accent: '#1E88E5',
+    note: '复用本机客户端的登录态；模型按光子计费，本页只读账号不保存令牌',
+    login: 'local',
+    loginHint: 'bohrium',
+    credits: { unit: 'photons' },
   },
 ]

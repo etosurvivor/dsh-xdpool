@@ -1979,7 +1979,7 @@ interface PoolWebChannel {
   accent: string;
   /** One Chinese line on what the free allowance actually is. */
   note: string;
-  loginKind: 'browser';
+  loginKind: 'browser' | 'apikey' | 'oauth' | 'device' | 'paste' | 'local';
   /** True when this plugin's own account pool already serves this channel. */
   ownedByPool: boolean;
   /**
@@ -1992,7 +1992,7 @@ interface PoolWebChannel {
    */
   smsHint?: boolean;
   /** A sentence shown beside the button, for a login that needs explaining. */
-  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'magicrew' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw';
+  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'magicrew' | 'accio' | 'qiniu' | 'monkeycode' | 'baizhi' | 'autoclaw' | 'bohrium';
   /**
    * What the pack can report about this vendor's credits, when it can report
    * something at all.
@@ -2008,7 +2008,7 @@ interface PoolWebChannel {
   credits?: {
     claim?: boolean;
     status?: boolean;
-    unit?: 'tokens' | 'dollars';
+    unit?: string;
     /** Percentages per quota bucket rather than a credit total. */
     quota?: boolean;
   };
